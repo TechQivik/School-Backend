@@ -1,2 +1,76 @@
-# School-Backend
-NodeJS Code
+# SchoolFlow backend (Phase 2)
+
+Node.js + Express + MongoDB API for the SchoolFlow multi-school SaaS.
+
+## Requirements
+- Node.js 20+ recommended
+- MongoDB local service or MongoDB Atlas cluster
+
+## Setup
+```bash
+npm install
+cp .env.example .env
+```
+Edit `.env`. Set a unique random `JWT_SECRET` (at least 32 characters), your MongoDB URI, and a strong Super Admin password.
+
+Create the initial Super Admin:
+```bash
+npm run seed:admin
+```
+Start the API:
+```bash
+npm run dev
+```
+Health check: `http://localhost:5000/api/v1/health`
+
+## Authentication
+The API uses an HttpOnly session cookie. The browser JavaScript cannot read the JWT. Configure the React Axios client with `withCredentials: true`. The API CORS origin must exactly match the frontend origin.
+
+- `POST /api/v1/auth/super-admin/login` — `{ "email": "...", "password": "..." }`
+- `POST /api/v1/auth/school/login` — `{ "email": "...", "password": "..." }`
+- `GET /api/v1/auth/me`
+- `POST /api/v1/auth/logout`
+
+## Super Admin APIs
+All require a valid Super Admin session.
+
+- `GET /api/v1/schools?search=&status=&page=1&limit=20`
+- `POST /api/v1/schools`
+- `GET /api/v1/schools/:id`
+- `PATCH /api/v1/schools/:id/status` — `{ "status": "ACTIVE" | "PENDING" | "SUSPENDED" }`
+- `GET /api/v1/plans`
+- `POST /api/v1/plans`
+- `PATCH /api/v1/plans/:id`
+- `GET /api/v1/subscriptions`
+- `POST /api/v1/subscriptions/assign`
+- `GET /api/v1/branches?schoolId=...`
+- `POST /api/v1/branches`
+
+### Create school request example
+```json
+{
+  "name": "Green Valley Public School",
+  "code": "GVPS",
+  "email": "office@greenvalley.edu",
+  "city": "Chennai",
+  "state": "Tamil Nadu",
+  "adminName": "School Administrator",
+  "adminEmail": "admin@greenvalley.edu",
+  "adminPassword": "Use-A-Strong-Unique-Password",
+  "planId": "MONGODB_PLAN_OBJECT_ID",
+  "branchName": "Green Valley - Main Branch",
+  "branchCode": "GVPS-MAIN"
+}
+```
+Creating a school also creates its first branch, school admin account, and an active subscription using the selected plan's billing cycle. Keep the admin password secure and deliver it to the school through a secure onboarding process; never return it in the API response.
+
+## Multi-tenant security design
+- School operational users carry `schoolId`; branch-scoped users also carry `branchId`.
+- School Admin cannot create branches for another school.
+- Super Admin-only school, plan and subscription endpoints are role protected.
+- Resolve tenant identity from the authenticated server-side user. Do not accept `schoolId` from arbitrary client input for normal school data endpoints.
+- Every future school data query must include the authenticated user's `schoolId`; branch-specific queries must also enforce `branchId` as appropriate.
+- Add subscription entitlement middleware to all future module endpoints before production.
+
+## Important limitations / next tasks
+This is the initial API foundation, not a complete production system. It currently does not include password reset, email verification, CSRF token flow, audit logging, payment gateway/webhooks, automated subscription expiry jobs, or all school module APIs. Before public deployment, add these, test security thoroughly, and use HTTPS. The school onboarding flow creates multiple related documents with compensating cleanup; for stronger atomic guarantees use a MongoDB replica set and transactions.

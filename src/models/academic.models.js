@@ -1,0 +1,51 @@
+import { tenantModel, oid } from './_base.js';
+import { BOARDS } from '../config/modules.js';
+
+export const AcademicYear = tenantModel('AcademicYear', {
+  name: { type: String, required: true }, // 2026-27
+  startDate: { type: Date, required: true }, endDate: { type: Date, required: true },
+  isCurrent: { type: Boolean, default: false },
+}, [[{ schoolId: 1, branchId: 1, name: 1 }, { unique: true }]]);
+
+// Board lives on the class, so one school can run Matric + CBSE side by side.
+export const ClassRoom = tenantModel('ClassRoom', {
+  name: { type: String, required: true },    // "Grade 5"
+  section: { type: String, default: 'A' },
+  board: { type: String, enum: BOARDS, required: true },
+  academicYearId: oid('AcademicYear', { required: true }),
+  classTeacherId: oid('Teacher'),
+  capacity: { type: Number, default: 40 },
+}, [[{ schoolId: 1, branchId: 1, academicYearId: 1, name: 1, section: 1 }, { unique: true }]]);
+
+export const Subject = tenantModel('Subject', {
+  name: { type: String, required: true }, code: String,
+  classId: oid('ClassRoom'), teacherId: oid('Teacher'), maxMarks: { type: Number, default: 100 },
+});
+
+export const Student = tenantModel('Student', {
+  admissionNo: { type: String, required: true },
+  name: { type: String, required: true },
+  dob: Date, gender: { type: String, enum: ['MALE', 'FEMALE', 'OTHER'] },
+  classId: oid('ClassRoom', { required: true }), rollNo: String,
+  parentIds: [oid('Parent')],
+  status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI'], default: 'ACTIVE' },
+  address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'),
+}, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
+
+export const Teacher = tenantModel('Teacher', {
+  name: { type: String, required: true }, staffId: { type: String, required: true },
+  phone: String, email: String, qualification: String, joiningDate: Date,
+  basicSalary: { type: Number, default: 0 }, userId: oid('User'),
+}, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
+
+export const Parent = tenantModel('Parent', {
+  name: { type: String, required: true }, phone: { type: String, required: true }, email: String,
+  occupation: String, userId: oid('User'),
+});
+
+export const Admission = tenantModel('Admission', {
+  applicantName: { type: String, required: true }, dob: Date, appliedClass: String,
+  guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
+  status: { type: String, enum: ['APPLIED', 'SHORTLISTED', 'APPROVED', 'REJECTED', 'ENROLLED'], default: 'APPLIED' },
+  studentId: oid('Student'),
+});

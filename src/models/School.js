@@ -1,0 +1,15 @@
+import mongoose from 'mongoose';
+
+const schoolSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true, maxlength: 180 },
+  code: { type: String, required: true, uppercase: true, trim: true, unique: true },
+  email: { type: String, lowercase: true, trim: true, default: '' },
+  phone: { type: String, trim: true, default: '' },
+  address: { type: String, trim: true, default: '' },
+  city: { type: String, trim: true, default: '' },
+  state: { type: String, trim: true, default: '' },
+  country: { type: String, trim: true, default: 'India' },
+  status: { type: String, enum: ['ACTIVE', 'PENDING', 'SUSPENDED'], default: 'PENDING', index: true },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+}, { timestamps: true });
+export default mongoose.model('School', schoolSchema);
