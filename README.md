@@ -74,3 +74,18 @@ Creating a school also creates its first branch, school admin account, and an ac
 
 ## Important limitations / next tasks
 This is the initial API foundation, not a complete production system. It currently does not include password reset, email verification, CSRF token flow, audit logging, payment gateway/webhooks, automated subscription expiry jobs, or all school module APIs. Before public deployment, add these, test security thoroughly, and use HTTPS. The school onboarding flow creates multiple related documents with compensating cleanup; for stronger atomic guarantees use a MongoDB replica set and transactions.
+
+## Deploying to Cloudflare Workers
+The Express app runs on Workers through `src/worker.js` (Cloudflare's `httpServerHandler`). `src/server.js` is still used for local `npm run dev`.
+
+1. In MongoDB Atlas → Network Access, allow `0.0.0.0/0` (Workers have no fixed IP).
+2. In Cloudflare → Workers & Pages → `school-backend` → Settings → Variables and Secrets, add **secrets**:
+   - `MONGODB_URI`
+   - `JWT_SECRET` (random, 32+ characters)
+3. Non-secret settings (`NODE_ENV`, `CLIENT_ORIGIN`, `JWT_EXPIRES_IN`, `COOKIE_NAME`) are in `wrangler.jsonc`.
+   `CLIENT_ORIGIN` accepts several origins separated by commas.
+4. Build settings: Build command empty, Deploy command `npx wrangler deploy`, Root directory `/`.
+5. Push to `main`. Check `https://school-backend.<your-subdomain>.workers.dev/api/v1/health`.
+
+Local Workers test: create `.dev.vars` with `MONGODB_URI=...` and `JWT_SECRET=...`, then `npm run cf:dev`.
+Never commit `.env` or `.dev.vars`.

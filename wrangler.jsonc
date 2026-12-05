@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "school-backend",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Non-secret settings. Secrets (MONGODB_URI, JWT_SECRET) are NOT stored here:
+  // add them in Cloudflare dashboard -> school-backend -> Settings -> Variables and Secrets.
+  "vars": {
+    "NODE_ENV": "production",
+    "CLIENT_ORIGIN": "https://school-frontend.techqivik.workers.dev",
+    "JWT_EXPIRES_IN": "1d",
+    "COOKIE_NAME": "schoolflow_session"
+  }
+}
