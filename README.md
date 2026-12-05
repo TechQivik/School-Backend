@@ -71,6 +71,7 @@ Creating a school also creates its first branch, school admin account, and an ac
 - Resolve tenant identity from the authenticated server-side user. Do not accept `schoolId` from arbitrary client input for normal school data endpoints.
 - Every future school data query must include the authenticated user's `schoolId`; branch-specific queries must also enforce `branchId` as appropriate.
 - Add subscription entitlement middleware to all future module endpoints before production.
+  
 
 ## Important limitations / next tasks
 This is the initial API foundation, not a complete production system. It currently does not include password reset, email verification, CSRF token flow, audit logging, payment gateway/webhooks, automated subscription expiry jobs, or all school module APIs. Before public deployment, add these, test security thoroughly, and use HTTPS. The school onboarding flow creates multiple related documents with compensating cleanup; for stronger atomic guarantees use a MongoDB replica set and transactions.
