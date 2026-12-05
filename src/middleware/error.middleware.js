@@ -16,5 +16,6 @@ export function errorHandler(error, _req, res, _next) {
   }
   const status = error.statusCode || 500;
   if (status >= 500) console.error(error);
-  res.status(status).json({ success: false, message: status >= 500 ? 'Something went wrong.' : error.message });
+  // For server errors, include only the error type (e.g. MongoServerSelectionError) so problems can be diagnosed without exposing details.
+  res.status(status).json({ success: false, message: status >= 500 ? 'Something went wrong.' : error.message, ...(status >= 500 ? { errorType: error?.name || 'Error' } : {}) });
 }

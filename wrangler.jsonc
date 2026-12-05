@@ -6,11 +6,17 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
+  // The Express app + MongoDB connection live in this Durable Object (see src/worker.js).
+  "durable_objects": {
+    "bindings": [{ "name": "API_SERVER", "class_name": "ApiServer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApiServer"] }],
+
   // Non-secret settings. Secrets (MONGODB_URI, JWT_SECRET) are NOT stored here:
   // add them in Cloudflare dashboard -> school-backend -> Settings -> Variables and Secrets.
   "vars": {
     "NODE_ENV": "production",
-    "CLIENT_ORIGIN": "https://school-frontend.techqivik.workers.dev",
+    "CLIENT_ORIGIN": "https://school-frontend.techqivik.workers.dev,https://school-mobile.techqivik.workers.dev,https://localhost,capacitor://localhost,http://localhost,http://localhost:8100",
     "JWT_EXPIRES_IN": "1d",
     "COOKIE_NAME": "schoolflow_session"
   }

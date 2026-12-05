@@ -5,7 +5,9 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const authenticate = asyncHandler(async (req, _res, next) => {
   const cookieName = process.env.COOKIE_NAME || 'schoolflow_session';
-  const token = req.cookies?.[cookieName];
+  const header = req.get('authorization') || '';
+  const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+  const token = bearer || req.cookies?.[cookieName];
   if (!token) throw new HttpError(401, 'Please sign in to continue.');
   let payload;
   try {

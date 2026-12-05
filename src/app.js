@@ -21,6 +21,7 @@ app.use(cors({
   // (e.g. the web app plus the Ionic app: capacitor://localhost,http://localhost).
   origin: (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',').map((o) => o.trim()),
   credentials: true,
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Client'],
 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());

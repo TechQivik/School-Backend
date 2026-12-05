@@ -21,8 +21,12 @@ async function loginByRole(req, res, role) {
   if (!user.isActive) throw new HttpError(403, 'This account has been deactivated.');
   user.lastLoginAt = new Date();
   await user.save({ validateBeforeSave: false });
-  setSessionCookie(res, issueToken(user));
-  res.json({ success: true, data: { user: publicUser(user) } });
+  const token = issueToken(user);
+  setSessionCookie(res, token);
+  // Mobile app (header X-Client: mobile) gets the token in the body and sends it back as
+  // "Authorization: Bearer <token>". The web app keeps using the HttpOnly cookie only.
+  const isMobile = req.get('x-client') === 'mobile';
+  res.json({ success: true, data: { user: publicUser(user), ...(isMobile ? { token } : {}) } });
 }
 export const superAdminLogin = asyncHandler((req, res) => loginByRole(req, res, 'SUPER_ADMIN'));
 export const schoolAdminLogin = asyncHandler((req, res) => loginByRole(req, res, ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']));
