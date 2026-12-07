@@ -6,6 +6,8 @@ import * as A from '../models/academic.models.js';
 import * as O from '../models/ops.models.js';
 import * as C from '../modules/operations.controller.js';
 import * as U from '../modules/users.controller.js';
+import HttpError from '../utils/httpError.js';
+import { loadFamily, ownsStudent } from '../utils/family.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
@@ -18,6 +20,9 @@ router.get('/tenant', (req, res) => res.json({ success: true, data: { modules: [
 router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
 router.post('/users', authorize(...ADMIN), U.createSchoolUser);
 router.patch('/users/:id/active', authorize(...ADMIN), U.setUserActive);
+router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
+// Parent / student: the children linked to this login (used by the app's "My children" card)
+router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
 router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), C.createBranchWithLimit);
 
 // Custom-logic endpoints (must be registered before the generic /:id routes)
@@ -34,6 +39,19 @@ router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'),
 router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
 router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);
 
+// New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
+// and a parent may apply only for their own child.
+async function leaveBeforeCreate(req, data) {
+  data.status = 'PENDING';
+  if (req.user.role !== 'PARENT') return { data };
+  const family = await loadFamily(req);
+  if (data.applicantType !== 'STUDENT' || !ownsStudent(family, data.applicantId)) {
+    throw new HttpError(403, 'You can only apply for leave for your own child.');
+  }
+  const child = family.students.find((st) => String(st._id) === String(data.applicantId));
+  return { data, branchId: child.branchId };
+}
+
 // Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
 const f = (...x) => ['branchId', ...x];
 const defs = [
@@ -46,13 +64,13 @@ const defs = [
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'] }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'status'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], readRoles: ALL, searchFields: ['reason'] }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate'), { readRoles: ALL, searchFields: ['title'] }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'] }],
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'monthlyFee'), { readRoles: ALL }],
-  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'status'), { searchFields: ['month'] }],
+  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'status'), { readRoles: ADMIN, searchFields: ['month'] }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],
   ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'data'), { searchFields: ['serialNo'] }],
@@ -60,5 +78,5 @@ const defs = [
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId'), { readRoles: ALL, searchFields: ['title'] }],
   ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'] }],
 ];
-for (const [path, Model, moduleKey, fields, opts = {}] of defs) router.use(`/${path}`, crudRouter({ Model, moduleKey, fields, ...opts }));
+for (const [path, Model, moduleKey, fields, opts = {}] of defs) router.use(`/${path}`, crudRouter({ Model, moduleKey, path, fields, ...opts }));
 export default router;
