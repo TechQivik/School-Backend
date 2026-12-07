@@ -1,20 +1,116 @@
+import mongoose from 'mongoose';
 import User from '../models/User.js';
+import { ClassRoom, Parent, Student } from '../models/academic.models.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { loadFamily } from '../utils/family.js';
+
+const isId = (v) => mongoose.isValidObjectId(v);
+
+/** Keeps only ids of students that really belong to this school. */
+async function schoolStudents(schoolId, ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter(isId);
+  if (!list.length) return [];
+  return Student.find({ schoolId, _id: { $in: list } }).select('_id name').lean();
+}
+
+/** The Parent record behind a PARENT login; links an existing record with the same email, or creates one. */
+async function parentFor(user, { phone } = {}) {
+  const schoolId = user.schoolId;
+  let parent = await Parent.findOne({ schoolId, userId: user._id });
+  if (parent) return parent;
+  parent = await Parent.findOne({ schoolId, email: user.email, $or: [{ userId: null }, { userId: { $exists: false } }] });
+  if (parent) {
+    parent.userId = user._id;
+    await parent.save();
+    return parent;
+  }
+  return Parent.create({ schoolId, branchId: user.branchId, name: user.name, email: user.email, phone: phone || 'Not provided', userId: user._id });
+}
+
+/** Replaces the children linked to a parent or student login. */
+async function linkChildren(user, studentIds, opts = {}) {
+  const schoolId = user.schoolId;
+  const students = await schoolStudents(schoolId, studentIds);
+  if (user.role === 'PARENT') {
+    const parent = await parentFor(user, opts);
+    const keep = students.map((st) => st._id);
+    await Student.updateMany({ schoolId, parentIds: parent._id, _id: { $nin: keep } }, { $pull: { parentIds: parent._id } });
+    if (keep.length) await Student.updateMany({ schoolId, _id: { $in: keep } }, { $addToSet: { parentIds: parent._id } });
+  } else if (user.role === 'STUDENT') {
+    if (students.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
+    await Student.updateMany({ schoolId, userId: user._id }, { $unset: { userId: 1 } });
+    if (students.length) await Student.updateOne({ schoolId, _id: students[0]._id }, { $set: { userId: user._id } });
+  } else {
+    throw new HttpError(400, 'Only parent and student logins can be linked to students.');
+  }
+  return students;
+}
+
+/** Children linked to each PARENT / STUDENT login in the list (for the admin screen). */
+async function childrenByUser(schoolId, users) {
+  const out = new Map();
+  const parentUsers = users.filter((u) => u.role === 'PARENT').map((u) => u._id);
+  const studentUsers = users.filter((u) => u.role === 'STUDENT').map((u) => u._id);
+  if (parentUsers.length) {
+    const parents = await Parent.find({ schoolId, userId: { $in: parentUsers } }).select('_id userId').lean();
+    const kids = parents.length ? await Student.find({ schoolId, parentIds: { $in: parents.map((p) => p._id) } }).select('_id name parentIds').lean() : [];
+    for (const p of parents) out.set(String(p.userId), kids.filter((k) => k.parentIds.some((id) => String(id) === String(p._id))).map(({ _id, name }) => ({ _id, name })));
+  }
+  if (studentUsers.length) {
+    const kids = await Student.find({ schoolId, userId: { $in: studentUsers } }).select('_id name userId').lean();
+    for (const k of kids) out.set(String(k.userId), [{ _id: k._id, name: k.name }]);
+  }
+  return out;
+}
+
 // School Admin creates staff/parent/student logins inside their own school only.
+// For PARENT, `studentIds` links the login to their children; for STUDENT, `studentIds` holds the one student record.
 export const createSchoolUser = asyncHandler(async (req, res) => {
-  const { name, email, password, role, branchId } = req.body || {};
+  const { name, email, password, role, branchId, phone, studentIds } = req.body || {};
   if (!['TEACHER', 'PARENT', 'STUDENT'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT or STUDENT.');
   if (!name || !email || !password || String(password).length < 10) throw new HttpError(400, 'name, email and a 10+ char password are required.');
+  if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
   const u = await User.create({ name, email, password, role, schoolId: req.user.schoolId, branchId: branchId || req.user.branchId });
-  res.status(201).json({ success: true, data: { user: { id: u._id, name: u.name, email: u.email, role: u.role } } });
+  let children = [];
+  try {
+    if (role === 'PARENT' || (role === 'STUDENT' && studentIds?.length)) children = await linkChildren(u, studentIds, { phone });
+  } catch (err) {
+    await User.deleteOne({ _id: u._id }); // don't leave a half-created login behind
+    throw err;
+  }
+  res.status(201).json({ success: true, data: { user: { id: u._id, name: u.name, email: u.email, role: u.role }, children } });
 });
+
 export const listSchoolUsers = asyncHandler(async (req, res) => {
   const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId isActive').lean();
-  res.json({ success: true, data: { items } });
+  const kids = await childrenByUser(req.user.schoolId, items);
+  res.json({ success: true, data: { items: items.map((u) => (u.role === 'PARENT' || u.role === 'STUDENT' ? { ...u, children: kids.get(String(u._id)) || [] } : u)) } });
 });
+
 export const setUserActive = asyncHandler(async (req, res) => {
   const u = await User.findOneAndUpdate({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }, { isActive: !!req.body.isActive }, { new: true }).select('name email role isActive');
   if (!u) throw new HttpError(404, 'User not found.');
   res.json({ success: true, data: { user: u } });
+});
+
+// PUT /school/users/:id/children { studentIds: [...] } — School Admin links a parent/student login to students.
+export const setUserChildren = asyncHandler(async (req, res) => {
+  if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
+  const user = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $in: ['PARENT', 'STUDENT'] } });
+  if (!user) throw new HttpError(404, 'Parent or student login not found.');
+  const children = await linkChildren(user, req.body?.studentIds);
+  res.json({ success: true, data: { children } });
+});
+
+// GET /school/my-children — the signed-in parent's children (or the student themself), with class names.
+export const myChildren = asyncHandler(async (req, res) => {
+  const family = await loadFamily(req);
+  const classes = family.classIds.length ? await ClassRoom.find({ _id: { $in: family.classIds } }).select('name section').lean() : [];
+  const byId = new Map(classes.map((c) => [String(c._id), c]));
+  const items = family.students.map((st) => {
+    const c = byId.get(String(st.classId));
+    return { _id: st._id, name: st.name, admissionNo: st.admissionNo, rollNo: st.rollNo, classId: st.classId, className: c ? `${c.name}${c.section ? ' - ' + c.section : ''}` : '' };
+  });
+  res.json({ success: true, data: { items } });
 });
