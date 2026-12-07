@@ -5,6 +5,7 @@ import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
 import { gradeFor, percentage } from '../utils/grading.js';
+import { isFamily, loadFamily, ownsStudent } from '../utils/family.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
@@ -43,9 +44,16 @@ export const decideLeave = asyncHandler(async (req, res) => {
 
 // ---- Parent signature on homework (idempotent per student)
 export const signHomework = asyncHandler(async (req, res) => {
-  const { studentId, parentId } = req.body || {};
+  let { studentId, parentId } = req.body || {};
   const hw = await Homework.findOne({ _id: req.params.id, ...branchFilter(req) });
   if (!hw) throw new HttpError(404, 'Homework not found.');
+  if (req.user.role === 'PARENT') {
+    // A parent signs only for their own child, in that child's class; the parent id comes from the login.
+    const family = await loadFamily(req);
+    const child = family.students.find((st) => String(st._id) === String(studentId));
+    if (!child || String(child.classId) !== String(hw.classId)) throw new HttpError(403, 'You can only sign homework for your own child.');
+    parentId = family.parent?._id;
+  }
   if (!hw.signatures.some((s) => String(s.studentId) === String(studentId))) hw.signatures.push({ studentId, parentId, signedAt: new Date() });
   await hw.save();
   res.json({ success: true, data: { signed: hw.signatures.length } });
@@ -85,6 +93,7 @@ export const examResults = asyncHandler(async (req, res) => {
   const exam = await Exam.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
   if (!exam) throw new HttpError(404, 'Exam not found.');
   if (!exam.published && req.user.role !== 'SCHOOL_ADMIN') throw new HttpError(403, 'Results are not published yet.');
+  if (isFamily(req) && !(await loadFamily(req)).classIds.some((id) => String(id) === String(exam.classId))) throw new HttpError(404, 'Exam not found.');
   const cls = await ClassRoom.findById(exam.classId).lean();
   const marks = await Mark.find({ examId: exam._id }).lean();
   const slotBySubject = Object.fromEntries(exam.schedule.map((s) => [String(s.subjectId), s]));
@@ -96,8 +105,13 @@ export const examResults = asyncHandler(async (req, res) => {
     s.subjects.push({ subjectId: m.subjectId, marks: m.marks, absent: m.absent, grade: gradeFor(cls.board, m.marks, slot.maxMarks), pass });
     s.total += m.marks; s.max += slot.maxMarks; s.passed &&= pass;
   }
-  const list = Object.values(students).map((s) => ({ ...s, percentage: +percentage(s.total, s.max).toFixed(2), grade: gradeFor(cls.board, s.total, s.max), result: s.passed ? 'PASS' : 'FAIL' }))
+  let list = Object.values(students).map((s) => ({ ...s, percentage: +percentage(s.total, s.max).toFixed(2), grade: gradeFor(cls.board, s.total, s.max), result: s.passed ? 'PASS' : 'FAIL' }))
     .sort((a, b) => b.total - a.total).map((s, i) => ({ ...s, rank: i + 1 }));
+  // Parents and students see only their own child's result (rank still reflects the whole class).
+  if (isFamily(req)) {
+    const family = await loadFamily(req);
+    list = list.filter((r) => ownsStudent(family, r.studentId));
+  }
   res.json({ success: true, data: { board: cls.board, results: list } });
 });
 export const publishExam = asyncHandler(async (req, res) => {
