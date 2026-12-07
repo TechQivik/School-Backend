@@ -30,6 +30,7 @@ export const Student = tenantModel('Student', {
   parentIds: [oid('Parent')],
   status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI'], default: 'ACTIVE' },
   address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'),
+  userId: oid('User'), // the student's own app login (optional)
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
 
 export const Teacher = tenantModel('Teacher', {
