@@ -7,11 +7,17 @@
 import { DurableObject } from 'cloudflare:workers';
 import { handleAsNodeRequest } from 'cloudflare:node';
 import app from './app.js';
+import { setAiBinding } from './ai/provider.js';
 
 const PORT = 8787;
 app.listen(PORT);
 
 export class ApiServer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    setAiBinding(env.AI); // Workers AI, used by src/ai
+  }
+
   fetch(request) {
     return handleAsNodeRequest(PORT, request);
   }
