@@ -17,5 +17,7 @@ export function errorHandler(error, _req, res, _next) {
   const status = error.statusCode || 500;
   if (status >= 500) console.error(error);
   // For server errors, include only the error type (e.g. MongoServerSelectionError) so problems can be diagnosed without exposing details.
-  res.status(status).json({ success: false, message: status >= 500 ? 'Something went wrong.' : error.message, ...(status >= 500 ? { errorType: error?.name || 'Error' } : {}) });
+  // Deliberate HttpError messages (expose) are shown as written, e.g. "The AI assistant is busy…".
+  const hide = status >= 500 && !error?.expose;
+  res.status(status).json({ success: false, message: hide ? 'Something went wrong.' : error.message, ...(hide ? { errorType: error?.name || 'Error' } : {}) });
 }
