@@ -8,6 +8,7 @@ import * as C from '../modules/operations.controller.js';
 import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
+import * as AI from '../ai/ai.controller.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
@@ -38,6 +39,16 @@ router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
 router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
 router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);
+
+// AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.
+const aiGate = [authorize(...ALL), requireModule('AI_ASSISTANT')];
+router.post('/ai/chat', ...aiGate, AI.chat);
+router.post('/ai/homework-help', ...aiGate, AI.homeworkHelp);
+router.post('/ai/translate', ...aiGate, AI.translate);
+router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
+router.post('/ai/quiz', ...aiGate, AI.quiz);
+router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
+router.get('/ai/usage', ...aiGate, AI.usage);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
