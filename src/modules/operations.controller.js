@@ -1,6 +1,7 @@
 import { Student, Teacher, Admission, ClassRoom } from '../models/academic.models.js';
 import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll } from '../models/ops.models.js';
 import mongoose from 'mongoose';
+import { validateRecord } from '../utils/validation.js';
 import Branch from '../models/Branch.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -70,6 +71,7 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
+  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId, createdBy: req.user._id });
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
