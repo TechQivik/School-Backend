@@ -3,7 +3,7 @@ import { asyncHandler } from './asyncHandler.js';
 import HttpError from './httpError.js';
 import { requireModule, branchFilter } from '../middleware/tenant.middleware.js';
 import { gate, registerDefaults } from './permissions.js';
-import { familyFilter, isFamily, loadFamily } from './family.js';
+import { familyFilter, isFamily, loadFamily } from './family.js'; 
 import { validateRecord } from './validation.js';
 
 /** Builds the read filter: tenant/branch, plus the family restriction for parents and students. */
