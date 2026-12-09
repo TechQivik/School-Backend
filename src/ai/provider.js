@@ -107,3 +107,4 @@ export async function translate(text, target) {
     { role: 'user', content: text },
   ], { maxTokens: 900, temperature: 0.1 });
 }
+ 
