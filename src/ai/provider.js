@@ -34,7 +34,8 @@ async function run(model, input) {
     // The real reason goes to the Cloudflare logs (Workers → school-backend → Logs).
     console.error(`[AI] ${model} failed: ${msg}`);
     if (isQuota(msg)) throw new HttpError(503, 'The AI assistant is busy or has reached today’s limit. Please try again later.');
-    const e = new HttpError(502, 'The AI assistant could not answer right now. Please try again.');
+    // Short reason in brackets so the problem can be seen from the app / browser without opening the logs.
+    const e = new HttpError(502, `The AI assistant could not answer right now. Please try again. (${model.split('/').pop()}: ${msg.slice(0, 140)})`);
     e.cause = msg;
     throw e;
   }
@@ -86,7 +87,29 @@ export async function generateJson(messages, schema, { maxTokens = 1200, tempera
       if (!(e instanceof HttpError)) console.error(`[AI] ${model} returned unreadable JSON`);
     }
   }
-  throw lastErr instanceof HttpError && lastErr.statusCode === 503 ? lastErr : new HttpError(502, 'The AI could not prepare that right now. Please try again.');
+  throw lastErr instanceof HttpError && lastErr.statusCode === 503 ? lastErr
+    : new HttpError(502, `The AI could not prepare that right now. Please try again.${lastErr?.cause ? ` (${String(lastErr.cause).slice(0, 140)})` : ''}`);
+}
+
+/**
+ * Diagnostic: asks every model a tiny question and reports which ones work.
+ * GET /api/v1/admin/ai-check (Super Admin) – open it in the browser after signing in on the website.
+ */
+export async function checkModels() {
+  if (!ai) return { binding: false, note: 'No AI binding. Check that wrangler.jsonc has "ai": { "binding": "AI" } and the backend redeployed.' };
+  const models = [...new Set([...MODELS.chat, ...MODELS.json, MODELS.toIndic])];
+  const results = [];
+  for (const m of models) {
+    const t0 = Date.now();
+    try {
+      const input = m === MODELS.toIndic ? { text: 'Hello', target_language: 'tam_Taml' } : { messages: [{ role: 'user', content: 'Say OK' }], max_tokens: 5 };
+      const r = await ai.run(m, input);
+      results.push({ model: m, ok: true, ms: Date.now() - t0, sample: JSON.stringify(r).slice(0, 80) });
+    } catch (err) {
+      results.push({ model: m, ok: false, ms: Date.now() - t0, error: String(err?.message || err).slice(0, 300) });
+    }
+  }
+  return { binding: true, results };
 }
 
 /** Translate text. English -> Indian languages use IndicTrans2; anything -> English uses the chat model. */
@@ -107,4 +130,3 @@ export async function translate(text, target) {
     { role: 'user', content: text },
   ], { maxTokens: 900, temperature: 0.1 });
 }
- 
