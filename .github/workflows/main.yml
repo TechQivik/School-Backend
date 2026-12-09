@@ -1,0 +1,45 @@
+# Checks the backend every time code is pushed to GitHub.
+# If a file is missing, has a typo, or an import path is wrong, this turns RED
+# so you know before Cloudflare deploys a broken backend.
+name: Backend check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install packages
+        run: npm ci --omit=dev
+
+      - name: Check every file for syntax errors
+        run: |
+          for f in $(find src -name "*.js" ! -name "worker.js"); do
+            node --check "$f" || { echo "::error file=$f::Syntax error in $f"; exit 1; }
+          done
+
+      - name: Check all imports load (no missing files)
+        env:
+          JWT_SECRET: ci-check-only-not-a-real-secret-0123456789
+          NODE_ENV: test
+        run: node -e "import('./src/app.js').then(() => console.log('Backend loads OK')).catch(e => { console.error(e); process.exit(1); })"
+
+      - name: Check Cloudflare config
+        run: |
+          test -f wrangler.jsonc || { echo "::error::wrangler.jsonc is missing"; exit 1; }
+          test -f src/worker.js || { echo "::error::src/worker.js is missing"; exit 1; }
+          grep -q '"binding": "AI"' wrangler.jsonc || { echo "::error::AI binding missing in wrangler.jsonc"; exit 1; }
+          echo "Cloudflare config OK"
