@@ -1,31 +1,45 @@
 {
-  "name": "school-management-backend",
-  "version": "1.0.0",
-  "private": true,
-  "type": "module",
+  "name": "school-mobile",
+  "version": "1.1.0",
   "scripts": {
-    "dev": "nodemon src/server.js",
-    "start": "node src/server.js",
-    "seed:admin": "node src/scripts/seedSuperAdmin.js",
-    "cf:dev": "wrangler dev",
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test",
+    "cap:sync": "npx cap sync android",
     "deploy": "wrangler deploy"
   },
+  "private": true,
   "dependencies": {
-    "bcryptjs": "^3.0.2",
-    "cookie-parser": "^1.4.7",
-    "cors": "^2.8.5",
-    "dotenv": "^16.6.1",
-    "express": "^5.1.0",
-    "express-rate-limit": "^8.1.0",
-    "helmet": "^8.1.0",
-    "jsonwebtoken": "^9.0.2",
-    "mongoose": "^9.0.0"
+    "@angular/common": "^22.3.0",
+    "@angular/compiler": "^22.3.0",
+    "@angular/core": "^22.3.0",
+    "@angular/forms": "^22.3.0",
+    "@angular/platform-browser": "^22.3.0",
+    "@angular/router": "^22.3.0",
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/preferences": "^9.0.2",
+    "@capacitor/status-bar": "^9.0.2",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@ionic/angular": "^9.0.15",
+    "ionicons": "^8.1.1",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0",
+    "zone.js": "^0.16.3"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10",
-    "wrangler": "^4.0.0"
+    "@angular/build": "^22.3.0",
+    "@angular/cli": "^22.3.0",
+    "@angular/compiler-cli": "^22.3.0",
+    "@capacitor/cli": "^9.1.0",
+    "prettier": "^3.8.1",
+    "typescript": "~6.0.2",
+    "wrangler": "^4.171.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   }
 }
