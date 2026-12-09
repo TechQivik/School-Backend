@@ -4,6 +4,7 @@ import HttpError from './httpError.js';
 import { requireModule, branchFilter } from '../middleware/tenant.middleware.js';
 import { gate, registerDefaults } from './permissions.js';
 import { familyFilter, isFamily, loadFamily } from './family.js';
+import { validateRecord } from './validation.js';
 
 /** Builds the read filter: tenant/branch, plus the family restriction for parents and students. */
 export async function readFilter(req, path) {
@@ -46,6 +47,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
       if (out.branchId) branchId = out.branchId;
     }
     if (!branchId) throw new HttpError(400, 'branchId is required.');
+    await validateRecord(path, Model, req, data, null, branchId); // duplicates, dates, phone numbers … (utils/validation.js)
     const doc = await Model.create({ ...data, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
     res.status(201).json({ success: true, data: { item: doc } });
   }));
@@ -55,7 +57,11 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     res.json({ success: true, data: { item: doc } });
   }));
   r.patch('/:id', gate('edit', updateRoles || writeRoles, moduleKey), asyncHandler(async (req, res) => {
-    const doc = await Model.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req) }, pick(req.body), { new: true, runValidators: true });
+    const data = pick(req.body);
+    const saved = await Model.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
+    if (!saved) throw new HttpError(404, 'Not found.');
+    await validateRecord(path, Model, req, data, saved);
+    const doc = await Model.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req) }, data, { new: true, runValidators: true });
     if (!doc) throw new HttpError(404, 'Not found.');
     res.json({ success: true, data: { item: doc } });
   }));
