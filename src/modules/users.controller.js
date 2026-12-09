@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import User from '../models/User.js';
 import { ClassRoom, Parent, Student } from '../models/academic.models.js';
+import Branch from '../models/Branch.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { loadFamily } from '../utils/family.js';
@@ -83,7 +84,7 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
 });
 
 export const listSchoolUsers = asyncHandler(async (req, res) => {
-  const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId isActive').lean();
+  const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId isActive lastLoginAt').lean();
   const kids = await childrenByUser(req.user.schoolId, items);
   res.json({ success: true, data: { items: items.map((u) => (u.role === 'PARENT' || u.role === 'STUDENT' ? { ...u, children: kids.get(String(u._id)) || [] } : u)) } });
 });
@@ -113,4 +114,35 @@ export const myChildren = asyncHandler(async (req, res) => {
     return { _id: st._id, name: st.name, admissionNo: st.admissionNo, rollNo: st.rollNo, classId: st.classId, className: c ? `${c.name}${c.section ? ' - ' + c.section : ''}` : '' };
   });
   res.json({ success: true, data: { items } });
+});
+
+// Edit a teacher / parent / student login (School Admin). Password reset = send newPassword.
+export const updateSchoolUser = asyncHandler(async (req, res) => {
+  if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
+  const u = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }).select('+password');
+  if (!u) throw new HttpError(404, 'User not found.');
+  const { name, email, isActive, branchId, newPassword } = req.body || {};
+  if (name !== undefined) { if (!String(name).trim()) throw new HttpError(400, 'Name cannot be empty.'); u.name = String(name).trim(); }
+  if (email !== undefined && String(email).toLowerCase().trim() !== u.email) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Invalid email.');
+    if (await User.exists({ email: String(email).toLowerCase().trim(), _id: { $ne: u._id } })) throw new HttpError(409, 'This email is already registered.');
+    u.email = email;
+  }
+  if (isActive !== undefined) u.isActive = !!isActive;
+  if (branchId) { if (!isId(branchId) || !(await Branch.exists({ _id: branchId, schoolId: req.user.schoolId }))) throw new HttpError(400, 'Branch not found in your school.'); u.branchId = branchId; }
+  if (newPassword) { if (String(newPassword).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.'); u.password = newPassword; }
+  await u.save();
+  res.json({ success: true, data: { user: { _id: u._id, id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, branchId: u.branchId } } });
+});
+
+// Delete a login. Parent/student records stay, but are unlinked from the removed login.
+export const deleteSchoolUser = asyncHandler(async (req, res) => {
+  if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
+  const u = await User.findOneAndDelete({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } });
+  if (!u) throw new HttpError(404, 'User not found.');
+  await Promise.all([
+    Parent.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),
+    Student.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),
+  ]);
+  res.json({ success: true, message: 'User deleted.' });
 });

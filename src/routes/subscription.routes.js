@@ -1,8 +1,12 @@
 import { Router } from 'express';
-import { listSubscriptions, assignSubscription } from '../controllers/subscription.controller.js';
+import { listSubscriptions, assignSubscription, updateSubscription, cancelSubscription, reactivateSubscription, deleteSubscription } from '../controllers/subscription.controller.js';
 import { authenticate, authorize } from '../middleware/auth.middleware.js';
 const router = Router();
 router.use(authenticate, authorize('SUPER_ADMIN'));
 router.get('/', listSubscriptions);
 router.post('/assign', assignSubscription);
+router.patch('/:id', updateSubscription);
+router.post('/:id/cancel', cancelSubscription);
+router.post('/:id/reactivate', reactivateSubscription);
+router.delete('/:id', deleteSubscription);
 export default router;

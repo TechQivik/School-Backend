@@ -1,5 +1,6 @@
 import { Student, Teacher, Admission, ClassRoom } from '../models/academic.models.js';
 import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll } from '../models/ops.models.js';
+import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -24,7 +25,7 @@ export const markAttendance = asyncHandler(async (req, res) => {
 export const attendanceSummary = asyncHandler(async (req, res) => {
   const { from, to, type = 'STUDENT' } = req.query;
   const match = { ...branchFilter(req), type, date: { $gte: day(from || '1970-01-01'), $lte: day(to || Date.now()) } };
-  if (req.query.classId) match.classId = req.query.classId;
+  if (req.query.classId) { if (!mongoose.isValidObjectId(req.query.classId)) throw new HttpError(400, 'Invalid classId.'); match.classId = new mongoose.Types.ObjectId(req.query.classId); }
   const rows = await Attendance.aggregate([{ $match: match }, { $unwind: '$records' },
     { $group: { _id: { person: '$records.personId', status: '$records.status' }, n: { $sum: 1 } } }]);
   const byPerson = {};

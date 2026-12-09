@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { asyncHandler } from './asyncHandler.js';
 import HttpError from './httpError.js';
 import { requireModule, branchFilter } from '../middleware/tenant.middleware.js';
-import { authorize } from '../middleware/auth.middleware.js';
+import { gate, registerDefaults } from './permissions.js';
 import { familyFilter, isFamily, loadFamily } from './family.js';
 
 /** Builds the read filter: tenant/branch, plus the family restriction for parents and students. */
@@ -20,10 +20,11 @@ export async function readFilter(req, path) {
 //   beforeCreate  async (req, data) => ({ data, branchId? }) — validate / adjust a new record before saving
 export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, fields, searchFields = ['name'], beforeCreate }) {
   const r = Router();
+  registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles });
   r.use(requireModule(moduleKey));
   const pick = (b) => Object.fromEntries(Object.entries(b || {}).filter(([k]) => fields.includes(k) && k !== 'branchId'));
 
-  r.get('/', authorize(...readRoles), asyncHandler(async (req, res) => {
+  r.get('/', gate('view', readRoles, moduleKey), asyncHandler(async (req, res) => {
     const { q, page = 1, limit = 20, ...rest } = req.query;
     const base = await readFilter(req, path);
     const parts = [base];
@@ -36,7 +37,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     const [items, total] = await Promise.all([Model.find(filter).sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(), Model.countDocuments(filter)]);
     res.json({ success: true, data: { items, pagination: { page: p, limit: l, total, pages: Math.ceil(total / l) } } });
   }));
-  r.post('/', authorize(...writeRoles), asyncHandler(async (req, res) => {
+  r.post('/', gate('create', writeRoles, moduleKey), asyncHandler(async (req, res) => {
     let data = pick(req.body);
     let branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId;
     if (beforeCreate) {
@@ -48,17 +49,17 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     const doc = await Model.create({ ...data, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
     res.status(201).json({ success: true, data: { item: doc } });
   }));
-  r.get('/:id', authorize(...readRoles), asyncHandler(async (req, res) => {
+  r.get('/:id', gate('view', readRoles, moduleKey), asyncHandler(async (req, res) => {
     const doc = await Model.findOne({ $and: [{ _id: req.params.id }, await readFilter(req, path)] }).lean();
     if (!doc) throw new HttpError(404, 'Not found.');
     res.json({ success: true, data: { item: doc } });
   }));
-  r.patch('/:id', authorize(...(updateRoles || writeRoles)), asyncHandler(async (req, res) => {
+  r.patch('/:id', gate('edit', updateRoles || writeRoles, moduleKey), asyncHandler(async (req, res) => {
     const doc = await Model.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req) }, pick(req.body), { new: true, runValidators: true });
     if (!doc) throw new HttpError(404, 'Not found.');
     res.json({ success: true, data: { item: doc } });
   }));
-  r.delete('/:id', authorize('SCHOOL_ADMIN'), asyncHandler(async (req, res) => {
+  r.delete('/:id', gate('delete', ['SCHOOL_ADMIN'], moduleKey), asyncHandler(async (req, res) => {
     const doc = await Model.findOneAndDelete({ _id: req.params.id, ...branchFilter(req) });
     if (!doc) throw new HttpError(404, 'Not found.');
     res.json({ success: true, message: 'Deleted.' });

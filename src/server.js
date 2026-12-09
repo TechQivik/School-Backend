@@ -6,7 +6,7 @@ const PORT = process.env.PORT || 5000;
 
 connectDB()
   .then(() => {
-    app.listen(PORT, () => console.log(`SchoolFlow API running on port ${PORT}`));
+    app.listen(PORT, () => console.log(`SchoolFlow API [build subscriptions-v2] running on port ${PORT}\nServing code from: ${process.cwd()}`));
   })
   .catch((error) => {
     console.error('Unable to start API:', error.message);

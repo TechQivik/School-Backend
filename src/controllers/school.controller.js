@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import School from '../models/School.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
@@ -35,7 +36,7 @@ export const createSchool = asyncHandler(async (req, res) => {
   const normalizedAdminEmail = String(adminEmail).toLowerCase().trim();
   if (await User.exists({ email: normalizedAdminEmail })) throw new HttpError(409, 'This admin email is already registered.');
 
-  const school = await School.create({ name, code, email, phone, address, city, state, country, createdBy: req.user._id });
+  const school = await School.create({ name, code, email, phone, address, city, state, country, status: 'ACTIVE', createdBy: req.user._id });
   try {
     const branch = await Branch.create({
       schoolId: school._id,
@@ -85,7 +86,33 @@ export const getSchool = asyncHandler(async (req, res) => {
 export const updateSchoolStatus = asyncHandler(async (req, res) => {
   const { status } = req.body || {};
   if (!['ACTIVE', 'PENDING', 'SUSPENDED'].includes(status)) throw new HttpError(400, 'Invalid school status.');
-  const school = await School.findByIdAndUpdate(req.params.id, { status }, { new: true, runValidators: true });
+  const school = await School.findByIdAndUpdate(req.params.id, { status }, { returnDocument: 'after', runValidators: true });
   if (!school) throw new HttpError(404, 'School not found.');
   res.json({ success: true, data: { school } });
+});
+
+export const updateSchool = asyncHandler(async (req, res) => {
+  const allowed = ['name', 'email', 'phone', 'address', 'city', 'state', 'country'];
+  const update = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
+  if (!Object.keys(update).length) throw new HttpError(400, 'No valid fields supplied.');
+  if (update.name !== undefined && !String(update.name).trim()) throw new HttpError(400, 'School name is required.');
+  const school = await School.findByIdAndUpdate(req.params.id, update, { returnDocument: 'after', runValidators: true });
+  if (!school) throw new HttpError(404, 'School not found.');
+  res.json({ success: true, data: { school } });
+});
+
+// Permanent: removes the school and EVERYTHING it owns (branches, users, subscriptions, students, fees...). Needs the school code typed back.
+export const deleteSchool = asyncHandler(async (req, res) => {
+  const school = await School.findById(req.params.id);
+  if (!school) throw new HttpError(404, 'School not found.');
+  if (String(req.body?.confirmCode || '').toUpperCase() !== school.code) throw new HttpError(400, 'Type the school code exactly to confirm deletion.');
+  const removed = {};
+  for (const name of mongoose.modelNames()) {
+    if (name === 'School') continue;
+    const Model = mongoose.model(name);
+    if (!Model.schema.path('schoolId')) continue;
+    removed[name] = (await Model.deleteMany({ schoolId: school._id })).deletedCount;
+  }
+  await school.deleteOne();
+  res.json({ success: true, message: `School ${school.code} and all its data were deleted.`, data: { removed } });
 });

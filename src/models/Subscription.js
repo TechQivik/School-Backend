@@ -9,6 +9,10 @@ const subscriptionSchema = new mongoose.Schema({
   modules: [{ type: String }],
   maxStudents: { type: Number, default: 500 },
   maxBranches: { type: Number, default: 1 },
+  cancelledAt: { type: Date },
+  cancelReason: { type: String, default: '', trim: true, maxlength: 300 },
+  // Why an ACTIVE subscription stopped being active: CANCELLED by admin, EXPIRED by date, or RENEWED (replaced by a newer one).
+  endedReason: { type: String, enum: ['CANCELLED', 'EXPIRED', 'RENEWED'] },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 subscriptionSchema.index({ schoolId: 1, status: 1, endDate: 1 });

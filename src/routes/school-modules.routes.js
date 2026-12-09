@@ -9,18 +9,32 @@ import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
+import * as RP from '../controllers/reports.controller.js';
+import * as ST from '../controllers/settings.controller.js';
+import * as RL from '../controllers/roles.controller.js';
+import { effectiveMatrix } from '../utils/permissions.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
 
 // Which modules this school's plan unlocks (used by the sidebar)
-router.get('/tenant', (req, res) => res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate } }));
+router.get('/tenant', async (req, res, next) => { try { res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId) } }); } catch (e) { next(e); } });
 
 // Users & roles
 router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
 router.post('/users', authorize(...ADMIN), U.createSchoolUser);
 router.patch('/users/:id/active', authorize(...ADMIN), U.setUserActive);
+router.patch('/users/:id', authorize(...ADMIN), U.updateSchoolUser);
+router.delete('/users/:id', authorize(...ADMIN), U.deleteSchoolUser);
+// School settings, reports and role setup (School Admin)
+router.get('/profile', authorize(...ADMIN), ST.readSchoolProfile);
+router.patch('/profile', authorize(...ADMIN), ST.saveSchoolProfile);
+router.get('/dashboard', authorize(...ADMIN), RP.schoolDashboard);
+router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), RP.schoolOverview);
+router.get('/roles', authorize(...ADMIN), RL.listRoles);
+router.put('/roles/:role/permissions', authorize(...ADMIN), RL.saveRolePermissions);
+router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
 router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
 // Parent / student: the children linked to this login (used by the app's "My children" card)
 router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
