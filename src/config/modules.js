@@ -1,0 +1,9 @@
+// Single source of truth: every sellable module a plan can include.
+export const MODULES = [
+  'STUDENTS','TEACHERS','PARENTS','ADMISSIONS','ACADEMIC_YEAR','STUDENT_ATTENDANCE','STAFF_ATTENDANCE',
+  'DAILY_ACTIVITIES','HOMEWORK','LEAVE','EXAMS','FEES','TIMETABLE','ONLINE_PAYMENT','CHAT','NOTIFICATIONS',
+  'TRANSPORT','PAYROLL','INVENTORY','EVENTS','CERTIFICATES','PORTFOLIO','ONLINE_ADMISSION','MEETINGS',
+  'REPORTS','WEBSITE','MULTI_BRANCH','AI_ASSISTANT',
+];
+// Boards supported platform-wide; grading differs per board.
+export const BOARDS = ['MATRIC', 'CBSE', 'ICSE', 'ISC', 'STATE', 'IGCSE'];

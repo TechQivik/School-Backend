@@ -1,0 +1,107 @@
+import { Router } from 'express';
+import { authenticate, authorize } from '../middleware/auth.middleware.js';
+import { loadTenant, requireModule } from '../middleware/tenant.middleware.js';
+import { crudRouter } from '../utils/crud.js';
+import * as A from '../models/academic.models.js';
+import * as O from '../models/ops.models.js';
+import * as C from '../modules/operations.controller.js';
+import * as U from '../modules/users.controller.js';
+import HttpError from '../utils/httpError.js';
+import { loadFamily, ownsStudent } from '../utils/family.js';
+import * as AI from '../ai/ai.controller.js';
+import * as RP from '../controllers/reports.controller.js';
+import * as ST from '../controllers/settings.controller.js';
+import * as RL from '../controllers/roles.controller.js';
+import { effectiveMatrix } from '../utils/permissions.js';
+
+const router = Router();
+router.use(authenticate, loadTenant);
+const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+
+// Which modules this school's plan unlocks (used by the sidebar)
+router.get('/tenant', async (req, res, next) => { try { res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId) } }); } catch (e) { next(e); } });
+
+// Users & roles
+router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
+router.post('/users', authorize(...ADMIN), U.createSchoolUser);
+router.patch('/users/:id/active', authorize(...ADMIN), U.setUserActive);
+router.patch('/users/:id', authorize(...ADMIN), U.updateSchoolUser);
+router.delete('/users/:id', authorize(...ADMIN), U.deleteSchoolUser);
+// School settings, reports and role setup (School Admin)
+router.get('/profile', authorize(...ADMIN), ST.readSchoolProfile);
+router.patch('/profile', authorize(...ADMIN), ST.saveSchoolProfile);
+router.get('/dashboard', authorize(...ADMIN), RP.schoolDashboard);
+router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), RP.schoolOverview);
+router.get('/roles', authorize(...ADMIN), RL.listRoles);
+router.put('/roles/:role/permissions', authorize(...ADMIN), RL.saveRolePermissions);
+router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
+router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
+// Parent / student: the children linked to this login (used by the app's "My children" card)
+router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
+router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), C.createBranchWithLimit);
+
+// Custom-logic endpoints (must be registered before the generic /:id routes)
+router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(req.body?.type === 'STAFF' ? 'STAFF_ATTENDANCE' : 'STUDENT_ATTENDANCE')(req, res, next), C.markAttendance);
+router.get('/attendance/summary', authorize(...T), requireModule('STUDENT_ATTENDANCE'), C.attendanceSummary);
+router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
+router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
+router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
+router.post('/marks', authorize(...T), requireModule('EXAMS'), C.enterMarks);
+router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), C.examResults);
+router.post('/exams/:id/publish', authorize(...ADMIN), requireModule('EXAMS'), C.publishExam);
+router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('FEES'), C.generateInvoices);
+router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
+router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
+router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);
+
+// AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.
+const aiGate = [authorize(...ALL), requireModule('AI_ASSISTANT')];
+router.post('/ai/chat', ...aiGate, AI.chat);
+router.post('/ai/homework-help', ...aiGate, AI.homeworkHelp);
+router.post('/ai/translate', ...aiGate, AI.translate);
+router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
+router.post('/ai/quiz', ...aiGate, AI.quiz);
+router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
+router.get('/ai/usage', ...aiGate, AI.usage);
+
+// New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
+// and a parent may apply only for their own child.
+async function leaveBeforeCreate(req, data) {
+  data.status = 'PENDING';
+  if (req.user.role !== 'PARENT') return { data };
+  const family = await loadFamily(req);
+  if (data.applicantType !== 'STUDENT' || !ownsStudent(family, data.applicantId)) {
+    throw new HttpError(403, 'You can only apply for leave for your own child.');
+  }
+  const child = family.students.find((st) => String(st._id) === String(data.applicantId));
+  return { data, branchId: child.branchId };
+}
+
+// Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
+const f = (...x) => ['branchId', ...x];
+const defs = [
+  ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
+  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
+  ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
+  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
+  ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'userId'), { searchFields: ['name', 'phone'] }],
+  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'] }],
+  ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
+  ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
+  ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL }],
+  ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
+  ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate'), { readRoles: ALL, searchFields: ['title'] }],
+  ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'] }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'monthlyFee'), { readRoles: ALL }],
+  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'status'), { readRoles: ADMIN, searchFields: ['month'] }], // salaries: School Admin only
+  ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
+  ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],
+  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'data'), { searchFields: ['serialNo'] }],
+  ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
+  ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId'), { readRoles: ALL, searchFields: ['title'] }],
+  ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'] }],
+];
+for (const [path, Model, moduleKey, fields, opts = {}] of defs) router.use(`/${path}`, crudRouter({ Model, moduleKey, path, fields, ...opts }));
+export default router;
