@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
+import { normalizeTime } from '../utils/normalize.js';
 import { authenticate, authorize } from '../middleware/auth.middleware.js';
 import { loadTenant, requireModule } from '../middleware/tenant.middleware.js';
 import { crudRouter } from '../utils/crud.js';
@@ -68,13 +70,47 @@ router.get('/ai/usage', ...aiGate, AI.usage);
 // and a parent may apply only for their own child.
 async function leaveBeforeCreate(req, data) {
   data.status = 'PENDING';
-  if (req.user.role !== 'PARENT') return { data };
-  const family = await loadFamily(req);
-  if (data.applicantType !== 'STUDENT' || !ownsStudent(family, data.applicantId)) {
-    throw new HttpError(403, 'You can only apply for leave for your own child.');
+  if (!['STUDENT', 'STAFF'].includes(data.applicantType)) throw new HttpError(400, 'Choose Student or Staff.');
+  if (!mongoose.isValidObjectId(data.applicantId)) throw new HttpError(400, 'Choose the student / staff member.');
+  if (data.fromDate && data.toDate && new Date(data.toDate) < new Date(data.fromDate)) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
+  const schoolId = req.user.schoolId;
+  let branchId;
+  if (req.user.role === 'PARENT') {
+    const family = await loadFamily(req);
+    if (data.applicantType !== 'STUDENT' || !ownsStudent(family, data.applicantId)) {
+      throw new HttpError(403, 'You can only apply for leave for your own child.');
+    }
+    branchId = family.students.find((st) => String(st._id) === String(data.applicantId)).branchId;
   }
-  const child = family.students.find((st) => String(st._id) === String(data.applicantId));
-  return { data, branchId: child.branchId };
+  delete data.classId; delete data.academicYearId;
+  if (data.applicantType === 'STUDENT') {
+    const st = await A.Student.findOne({ _id: data.applicantId, schoolId }).lean();
+    if (!st) throw new HttpError(404, 'Student not found.');
+    if (req.user.role === 'TEACHER' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+    const cls = st.classId ? await A.ClassRoom.findOne({ _id: st.classId, schoolId }).select('academicYearId').lean() : null;
+    Object.assign(data, { applicantName: st.name, classId: st.classId, academicYearId: cls?.academicYearId });
+    branchId = branchId || st.branchId;
+  } else {
+    const t = await A.Teacher.findOne({ _id: data.applicantId, schoolId }).lean();
+    if (!t) throw new HttpError(404, 'Staff member not found.');
+    if (req.user.role === 'TEACHER' && String(t.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This staff member belongs to another branch.');
+    const year = await A.AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
+    Object.assign(data, { applicantName: t.name, academicYearId: year?._id });
+    branchId = t.branchId;
+  }
+  return { data, branchId };
+}
+
+// Timetable: store times as HH:MM and make sure a period ends after it starts.
+async function periodBeforeCreate(req, data) {
+  for (const k of ['startTime', 'endTime']) {
+    if (data[k] === undefined) continue;
+    const t = normalizeTime(data[k]);
+    if (t === null) throw new HttpError(400, `${k === 'startTime' ? 'Start' : 'End'} time is not a valid time.`);
+    data[k] = t;
+  }
+  if (data.startTime && data.endTime && data.endTime <= data.startTime) throw new HttpError(400, 'End time must be after the start time.');
+  return { data };
 }
 
 // Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
@@ -89,11 +125,11 @@ const defs = [
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'] }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate'), { readRoles: ALL, searchFields: ['title'] }],
-  ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'] }],
+  ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'monthlyFee'), { readRoles: ALL }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'status'), { readRoles: ADMIN, searchFields: ['month'] }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],

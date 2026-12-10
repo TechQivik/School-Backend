@@ -121,6 +121,21 @@ r=await AD('/school/dashboard'); ok(r.s===200&&r.d.attendance.today.marked===2&&
 ok(r.d.school.name==='Green Valley'&&r.d.subscription.plan==='Gold'&&r.d.people.students===stuCount&&r.d.fees.billed===2000&&r.d.fees.collected===400&&r.d.attendance.today.classes===1&&r.d.attendance.last7Days.length===7&&r.d.attendance.last7Days[6].percentage===50&&r.d.fees.recentPayments.length===1&&!('payroll' in r.d)&&r.d.subscription.usage.students===stuCount,'school dashboard',r.j);
 r=await TE('/school/dashboard'); ok([401,403].includes(r.s),'teacher cannot open admin dashboard',r.s);
 r=await SA('/school/dashboard'); ok(r.s===403,'super admin has no school dashboard');
+// ---- text clean-up, leave applicant picker, timetable times
+r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'grade 7',section:'b',board:'CBSE',academicYearId:ay._id}}); ok(r.s===201&&r.d.item.name==='Grade 7'&&r.d.item.section==='B','class name/section auto-capitalised',r.d?.item);
+const c7=r.d.item;
+r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'stf9',name:'nirmala devi'}}); ok(r.s===201&&r.d.item.name==='Nirmala Devi','teacher name capitalised',r.d?.item); const tch=r.d.item;
+r=await AD('/school/students',{method:'POST',body:{branchId:branch._id,admissionNo:'L1',name:'kumar raja',classId:c7._id}}); ok(r.s===201&&r.d.item.name==='Kumar Raja','student name capitalised'); const lst=r.d.item;
+r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STUDENT',applicantId:lst._id,fromDate:'2026-12-10',toDate:'2026-12-11',reason:'fever'}}); ok(r.s===201&&r.d.item.applicantName==='Kumar Raja'&&String(r.d.item.classId)===String(c7._id)&&String(r.d.item.academicYearId)===String(ay._id)&&r.d.item.reason==='Fever'&&r.d.item.status==='PENDING','student leave: name/class/year derived',r.j);
+r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:tch._id,fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===201&&r.d.item.applicantName==='Nirmala Devi'&&String(r.d.item.academicYearId)===String(ay._id)&&!r.d.item.classId,'staff leave: name + current year',r.j);
+r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STUDENT',applicantId:tch._id,fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===404,'student leave with a staff id is rejected');
+r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:'abc',fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===400,'invalid applicant id rejected');
+r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:tch._id,fromDate:'2026-12-12',toDate:'2026-12-10'}}); ok(r.s===400,'To before From rejected');
+r=await AD('/school/students?classId='+c7._id); ok(r.d.items.length===1&&r.d.items[0].name==='Kumar Raja','students can be listed per class (picker)');
+{ const cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id)); await SA('/subscriptions/'+cur._id,{method:'PATCH',body:{modules:[...new Set([...cur.modules,'TIMETABLE'])]}}); }
+r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:1,startTime:'8.50',endTime:'9:30'}}); ok(r.s===201&&r.d.item.startTime==='08:50'&&r.d.item.endTime==='09:30','timetable times normalised to HH:MM',r.d?.item);
+r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:2,startTime:'10:00',endTime:'09:00'}}); ok(r.s===400,'end before start rejected');
+r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:3,startTime:'abc'}}); ok(r.s===400,'invalid time rejected');
 // ---- delete school (cascade)
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'nope'}}); ok(r.s===400,'delete needs school code');
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'gv1'}}); ok(r.s===200&&r.d.removed.Student>=2&&r.d.removed.User>=2,'cascade delete',r.d?.removed);

@@ -205,7 +205,7 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
     ]);
   }
   if (has('ADMISSIONS')) jobs.admissions = Admission.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
-  if (has('LEAVE')) jobs.leaves = Promise.all([Leave.countDocuments({ ...base, status: 'PENDING' }), Leave.find({ ...base, status: 'PENDING' }).sort({ createdAt: -1 }).limit(5).select('applicantType fromDate toDate reason').lean()]);
+  if (has('LEAVE')) jobs.leaves = Promise.all([Leave.countDocuments({ ...base, status: 'PENDING' }), Leave.find({ ...base, status: 'PENDING' }).sort({ createdAt: -1 }).limit(5).select('applicantType applicantName fromDate toDate reason').lean()]);
   if (has('EVENTS')) jobs.events = Event.find({ ...base, date: { $gte: today } }).sort({ date: 1 }).limit(5).select('name date').lean();
   if (has('MEETINGS')) jobs.meetings = Meeting.find({ ...base, scheduledAt: { $gte: now } }).sort({ scheduledAt: 1 }).limit(5).select('title scheduledAt link').lean();
   if (has('EXAMS')) jobs.exams = Exam.find({ ...base, startDate: { $gte: today } }).sort({ startDate: 1 }).limit(5).select('name startDate published').lean();

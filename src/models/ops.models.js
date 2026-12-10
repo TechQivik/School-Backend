@@ -16,6 +16,7 @@ export const DailyActivity = tenantModel('DailyActivity', { classId: oid('ClassR
 
 export const Leave = tenantModel('Leave', {
   applicantType: { type: String, enum: ['STUDENT', 'STAFF'], required: true }, applicantId: { type: Object, required: true },
+  applicantName: String, classId: oid('ClassRoom'), academicYearId: oid('AcademicYear'), // filled by the server from the chosen student / staff
   fromDate: { type: Date, required: true }, toDate: { type: Date, required: true }, reason: String,
   status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' }, decidedBy: oid('User'),
 });
