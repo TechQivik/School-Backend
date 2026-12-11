@@ -14,14 +14,15 @@ import * as AI from '../ai/ai.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
-import { effectiveMatrix } from '../utils/permissions.js';
+import * as TA from '../controllers/teacherAccess.controller.js';
+import { effectiveMatrix, gate } from '../utils/permissions.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
 
 // Which modules this school's plan unlocks (used by the sidebar)
-router.get('/tenant', async (req, res, next) => { try { res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId) } }); } catch (e) { next(e); } });
+router.get('/tenant', async (req, res, next) => { try { res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } }); } catch (e) { next(e); } });
 
 // Users & roles
 router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
@@ -32,8 +33,13 @@ router.delete('/users/:id', authorize(...ADMIN), U.deleteSchoolUser);
 // School settings, reports and role setup (School Admin)
 router.get('/profile', authorize(...ADMIN), ST.readSchoolProfile);
 router.patch('/profile', authorize(...ADMIN), ST.saveSchoolProfile);
-router.get('/dashboard', authorize(...ADMIN), RP.schoolDashboard);
+router.get('/dashboard', authorize(...ADMIN, 'TEACHER'), RP.schoolDashboard);
 router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), RP.schoolOverview);
+router.get('/teacher-access', authorize(...ADMIN), TA.context);
+router.post('/teacher-access/logins', authorize(...ADMIN), TA.createLogin);
+router.get('/teacher-access/:userId', authorize(...ADMIN), TA.read);
+router.put('/teacher-access/:userId', authorize(...ADMIN), TA.save);
+router.post('/teacher-access/:userId/reset', authorize(...ADMIN), TA.reset);
 router.get('/roles', authorize(...ADMIN), RL.listRoles);
 router.put('/roles/:role/permissions', authorize(...ADMIN), RL.saveRolePermissions);
 router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
@@ -52,6 +58,7 @@ router.post('/marks', authorize(...T), requireModule('EXAMS'), C.enterMarks);
 router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), C.examResults);
 router.post('/exams/:id/publish', authorize(...ADMIN), requireModule('EXAMS'), C.publishExam);
 router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('FEES'), C.generateInvoices);
+router.get('/fee-invoices/:id/pdf', requireModule('FEES'), gate('view', ALL, 'FEES'), C.invoicePdf);
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
 router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
 router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);

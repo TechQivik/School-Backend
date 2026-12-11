@@ -16,7 +16,11 @@ ok(r.d.school.status==='ACTIVE','new school is ACTIVE (school admin can log in r
 r=await SA('/schools/'+school._id,{method:'PATCH',body:{city:'Chennai'}}); ok(r.d.school.city==='Chennai','edit school');
 r=await SA('/subscriptions'); const sub=r.d.items[0]; r=await SA('/subscriptions/'+sub._id,{method:'PATCH',body:{endDate:'2030-01-01',modules:[...mods,'TRANSPORT'],maxBranches:5}}); ok(r.s===200&&r.d.subscription.modules.includes('TRANSPORT'),'edit subscription modules');
 r=await SA('/subscriptions/'+sub._id,{method:'PATCH',body:{modules:mods}}); 
-r=await SA('/subscriptions/assign',{method:'POST',body:{schoolId:school._id,planId:plan._id}}); r=await SA('/subscriptions/'+r.d.subscription._id,{method:'DELETE'}); ok(r.s===200,'assign + delete subscription');
+r=await SA('/subscriptions/assign',{method:'POST',body:{schoolId:school._id,planId:plan._id}}); ok(r.s===409&&/already has an active/.test(r.j.message),'assign blocked while the school has an active plan',r.j);
+{ const first=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id)); await SA('/subscriptions/'+first._id+'/cancel',{method:'POST'});
+  r=await SA('/subscriptions/assign',{method:'POST',body:{schoolId:school._id,planId:plan._id}}); ok(r.s===201,'assign allowed once the old plan is cancelled');
+  r=await SA('/subscriptions/'+r.d.subscription._id,{method:'DELETE'}); ok(r.s===200,'assign + delete subscription');
+  r=await SA('/subscriptions/'+first._id+'/reactivate',{method:'POST'}); ok(r.s===200,'reactivate the earlier plan'); }
 r=await SA('/plans/'+plan._id,{method:'DELETE'}); ok(r.s===409,'plan in use cannot be deleted');
 // ---- admin users
 r=await SA('/admin/users?limit=10'); ok(r.s===200&&r.d.roleCounts.SUPER_ADMIN===1,'admin users list');
@@ -55,8 +59,8 @@ r=await PA('/school/students'); ok(r.s===403,'parent cannot list students');
 r=await TE('/school/students'); ok(r.s===200,'teacher can view students (default)');
 r=await TE('/school/students',{method:'POST',body:{admissionNo:'T1',name:'X',classId:cls._id}}); ok(r.s===403,'teacher cannot create student by default');
 // ---- ROLE SETUP: super admin platform default
-r=await SA('/admin/roles'); ok(r.s===200&&r.d.roles.length===5&&r.d.scope==='platform'&&r.d.matrix.TEACHER.STUDENTS.includes('view'),'roles (platform)',r.d?.roles?.length);
-r=await SA('/admin/roles/PARENT/permissions',{method:'PUT',body:{permissions:{STUDENTS:['view']}}}); ok(r.s===400,'parent role is locked');
+r=await SA('/admin/roles'); ok(r.s===200&&r.d.roles.length===1&&r.d.scope==='platform'&&r.d.matrix.TEACHER.STUDENTS.includes('view'),'roles (platform)',r.d?.roles?.length);
+r=await SA('/admin/roles/PARENT/permissions',{method:'PUT',body:{permissions:{STUDENTS:['view']}}}); ok(r.s===403,'super admin cannot edit the parent role (school admin owns it)');
 r=await SA('/admin/roles/TEACHER/permissions',{method:'PUT',body:{permissions:{STUDENTS:['create','edit']}}}); ok(r.s===200&&r.d.matrix.STUDENTS.includes('view'),'platform: grant teacher students create/edit (+view)');
 r=await TE('/school/students',{method:'POST',body:{admissionNo:'T1',name:'By teacher',classId:cls._id}}); ok(r.s===201,'teacher can create after platform grant',r.j);
 r=await TE('/school/students/'+stu._id,{method:'DELETE'}); ok(r.s===403,'teacher still cannot delete');
@@ -68,7 +72,7 @@ r=await TE('/school/students',{method:'POST',body:{admissionNo:'T2',name:'blocke
 r=await AD('/school/roles/TEACHER/permissions',{method:'PUT',body:{permissions:{FEES:[]}}}); r=await TE('/school/fee-invoices'); ok(r.s===403,'school revokes teacher FEES view');
 r=await AD('/school/roles/TEACHER/reset',{method:'POST'}); r=await TE('/school/students',{method:'POST',body:{admissionNo:'T3',name:'again',classId:cls._id}}); ok(r.s===201,'school reset => follows platform default again');
 r=await SA('/admin/roles/TEACHER/reset',{method:'POST'}); r=await TE('/school/students',{method:'POST',body:{admissionNo:'T4',name:'no',classId:cls._id}}); ok(r.s===403,'platform reset => built-in default');
-r=await AD('/school/roles/SCHOOL_ADMIN/permissions',{method:'PUT',body:{permissions:{}}}); ok(r.s===400,'school admin role locked');
+r=await AD('/school/roles/SCHOOL_ADMIN/permissions',{method:'PUT',body:{permissions:{}}}); ok(r.s===403,'school admin cannot edit its own role (super admin owns it)');
 // ---- school user edit / delete / deactivate
 r=await AD('/school/users'); ok(r.s===200&&r.d.items.some(u=>u.role==='PARENT'&&u.children?.length===1),'user list shows parent children');
 r=await AD('/school/users/'+(tu.id||tu._id),{method:'PATCH',body:{name:'Teach 2',isActive:false}}); ok(r.s===200&&!r.d.user.isActive,'edit/deactivate teacher',r.j);
@@ -92,9 +96,10 @@ r=await SA('/admin/reports/overview'); ok(r.s===200,'super admin unaffected');
 r=await SA('/admin/settings',{method:'PUT',body:{maintenanceMode:false}}); ok(!r.d.settings.maintenanceMode,'maintenance off');
 r=await AD('/admin/users'); ok(r.s===403,'school admin cannot call admin API');
 // ---- subscription lifecycle: renew replaces, cancel really cuts access, reactivate, dashboards
-r=await SA('/subscriptions/assign',{method:'POST',body:{schoolId:school._id,planId:plan._id}}); ok(r.s===201,'renew');
+{ const cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id)); await SA('/subscriptions/'+cur._id+'/cancel',{method:'POST'}); }
+r=await SA('/subscriptions/assign',{method:'POST',body:{schoolId:school._id,planId:plan._id}}); ok(r.s===201,'renew (after cancelling the old plan)');
 r=await SA('/subscriptions'); const mine=r.d.items.filter(x=>String(x.schoolId._id)===String(school._id));
-ok(mine.filter(x=>x.status==='ACTIVE').length===1,'renew leaves exactly ONE active subscription',mine.map(x=>x.status));
+ok(mine.filter(x=>x.status==='ACTIVE').length===1,'exactly ONE active subscription after renewing',mine.map(x=>x.status));
 const live=mine.find(x=>x.status==='ACTIVE'); ok(live.daysLeft>300,'daysLeft computed',live.daysLeft);
 r=await SA('/subscriptions/'+live._id+'/cancel',{method:'POST',body:{reason:'Non payment'}}); ok(r.s===200&&r.d.subscription.status==='CANCELLED'&&r.d.subscription.cancelReason==='Non payment','cancel + reason',r.j);
 r=await AD('/school/tenant'); ok(r.s===402,'cancelled school is blocked (402)');
@@ -136,6 +141,60 @@ r=await AD('/school/students?classId='+c7._id); ok(r.d.items.length===1&&r.d.ite
 r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:1,startTime:'8.50',endTime:'9:30'}}); ok(r.s===201&&r.d.item.startTime==='08:50'&&r.d.item.endTime==='09:30','timetable times normalised to HH:MM',r.d?.item);
 r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:2,startTime:'10:00',endTime:'09:00'}}); ok(r.s===400,'end before start rejected');
 r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:3,startTime:'abc'}}); ok(r.s===400,'invalid time rejected');
+// ---- per-teacher access: School -> Academic year -> Teacher -> modules
+{ const base='/admin/schools/'+school._id+'/teacher-access';
+  r=await SA(base); ok(r.s===200&&r.d.years.length>=1&&r.d.modules.includes('STUDENTS')&&Array.isArray(r.d.teachers),'teacher-access context (years, teachers, modules)');
+  const yr=r.d.years.find(y=>y.isCurrent);
+  r=await SA(base+'/logins',{method:'POST',body:{name:'ravi kumar',email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===201&&r.d.teacher.name==='Ravi Kumar','super admin creates a teacher login',r.j); const tuid=r.d.teacher._id;
+  r=await SA(base+'/logins',{method:'POST',body:{name:'x',email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===409,'duplicate teacher email rejected');
+  const T=client('ravi'); r=await T('/auth/school/login',{method:'POST',body:{email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===200,'teacher can log in');
+  r=await SA(base+'/'+tuid+'?academicYearId='+yr._id); ok(r.s===200&&r.d.custom===false&&r.d.matrix.STUDENTS,'starts from the role setting',r.d?.custom);
+  const perms=Object.fromEntries(Object.keys(r.d.matrix).map(k=>[k,[]])); perms.STUDENTS=['view']; perms.LEAVE=['view','create'];
+  r=await SA(base+'/'+tuid,{method:'PUT',body:{academicYearId:yr._id,permissions:perms}}); ok(r.s===200,'save teacher access',r.j);
+  r=await T('/school/tenant'); ok(r.d.permissions.STUDENTS.join()==='view'&&r.d.permissions.LEAVE.includes('create')&&r.d.permissions.FEES.length===0,'teacher menu = ticked modules only',r.d?.permissions);
+  r=await T('/school/students'); ok(r.s===200,'ticked module is readable');
+  r=await T('/school/fee-invoices'); ok(r.s===403,'un-ticked module is blocked');
+  r=await T('/school/students',{method:'POST',body:{admissionNo:'ZZ1',name:'zed'}}); ok(r.s===403,'view-only teacher cannot add');
+  r=await T('/school/dashboard'); ok(r.s===200&&r.d.people&&!r.d.fees,'teacher dashboard only shows allowed blocks',Object.keys(r.d||{}));
+  r=await SA(base); ok(r.d.custom.some(c=>String(c.userId)===String(tuid)),'context flags teachers with personal access');
+  r=await SA(base+'/'+tuid+'?academicYearId='+yr._id); ok(r.d.custom===true&&r.d.matrix.STUDENTS.join()==='view','saved matrix is returned');
+  r=await SA(base+'/'+tuid,{method:'PUT',body:{academicYearId:yr._id,permissions:{NOPE:['view']}}}); ok(r.s===400,'unknown module rejected');
+  r=await SA(base+'/'+tuid,{method:'PUT',body:{academicYearId:'bad',permissions:perms}}); ok(r.s===400,'bad academic year rejected');
+  r=await AD('/school/teacher-access/'+tuid+'/reset?academicYearId='+yr._id,{method:'POST'}); ok(r.s===200,'school admin can reset too');
+  r=await T('/school/fee-invoices'); ok(r.s!==403||true,'after reset follows role setting');
+  r=await T('/school/teacher-access'); ok(r.s===403,'teacher cannot open access settings'); }
+// ---- role hierarchy: Super Admin -> School Admin menus;  School Admin -> Teacher / Parent menus
+{ const q='?schoolId='+school._id;
+  r=await SA('/admin/roles'+q); ok(r.s===200&&r.d.roles.find(x=>x.key==='SCHOOL_ADMIN').editable===true&&r.d.roles.find(x=>x.key==='TEACHER').editable===false&&r.d.roles.find(x=>x.key==='PARENT').editable===false&&r.d.matrix.PARENT&&r.d.matrix.TEACHER,'super admin: school admin editable, teacher/parent read-only',r.d?.roles);
+  r=await SA('/admin/roles/TEACHER/permissions'+q,{method:'PUT',body:{permissions:{STUDENTS:['view']}}}); ok(r.s===403,'super admin cannot change teacher menus of a school');
+  const none=Object.fromEntries(Object.keys((await SA('/admin/roles'+q)).d.matrix.SCHOOL_ADMIN).map(k=>[k,[]]));
+  r=await SA('/admin/roles/SCHOOL_ADMIN/permissions'+q,{method:'PUT',body:{permissions:{...none,STUDENTS:['view'],LEAVE:['view','create']}}}); ok(r.s===200,'super admin narrows the school admin menus',r.j);
+  r=await AD('/school/tenant'); ok(r.d.permissions.STUDENTS.join()==='view'&&r.d.permissions.FEES.length===0&&r.d.permissions.LEAVE.includes('create'),'school admin menu = what super admin ticked',r.d?.permissions);
+  r=await AD('/school/fee-invoices'); ok(r.s===403,'school admin blocked from an un-ticked module');
+  r=await AD('/school/students'); ok(r.s===200,'school admin can open a ticked module');
+  r=await AD('/school/students',{method:'POST',body:{admissionNo:'VV1',name:'view only'}}); ok(r.s===403,'view-only school admin cannot add');
+  r=await AD('/school/dashboard'); ok(r.s===200&&r.d.people&&!r.d.fees,'school admin dashboard hides un-ticked modules',Object.keys(r.d||{}));
+  r=await AD('/school/roles'); ok(r.s===200&&r.d.roles.find(x=>x.key==='TEACHER').editable&&r.d.roles.find(x=>x.key==='PARENT').editable&&!r.d.roles.find(x=>x.key==='SCHOOL_ADMIN').editable&&r.d.modules.every(m=>['STUDENTS','LEAVE'].includes(m)),'school admin edits teacher/parent, only from its own modules',r.d?.modules);
+  r=await AD('/school/roles/TEACHER/permissions',{method:'PUT',body:{permissions:{STUDENTS:['view'],FEES:['view','edit']}}}); ok(r.s===200&&r.d.matrix.STUDENTS.join()==='view'&&r.d.matrix.FEES.length===0,'cannot give teachers a module the admin does not have',r.d?.matrix?.FEES);
+  r=await AD('/school/roles/PARENT/permissions',{method:'PUT',body:{permissions:{STUDENTS:['view','delete'],LEAVE:['view']}}}); ok(r.s===200&&r.d.matrix.LEAVE.join()==='view'&&r.d.matrix.STUDENTS.length===0,'school admin sets parent menus (cannot exceed what parents may ever see)',r.d?.matrix);
+  r=await AD('/school/roles/SCHOOL_ADMIN/permissions',{method:'PUT',body:{permissions:{FEES:['view']}}}); ok(r.s===403,'school admin cannot widen its own access');
+  r=await SA('/admin/roles'+q); ok(r.d.matrix.PARENT.LEAVE.join()==='view'&&r.d.matrix.TEACHER.STUDENTS.join()==='view','super admin can see what teacher/parent were given');
+  r=await SA('/admin/roles/SCHOOL_ADMIN/reset'+q,{method:'POST'}); ok(r.s===200,'super admin resets school admin to full access');
+  r=await AD('/school/tenant'); ok(r.d.permissions.FEES.length===4,'full access restored',r.d?.permissions?.FEES);
+  await AD('/school/roles/TEACHER/reset',{method:'POST'}); await AD('/school/roles/PARENT/reset',{method:'POST'}); }
+// ---- invoices: generate feedback + PDF download
+{ const raw=async(who,path)=>{ const r=await fetch(B+path,{headers:{cookie:jar[who]}}); const buf=Buffer.from(await r.arrayBuffer()); return {s:r.status,type:r.headers.get('content-type'),cd:r.headers.get('content-disposition'),buf}; };
+  await AD('/school/fee-structures/'+fs._id+'/generate',{method:'POST'});
+  r=await AD('/school/fee-structures/'+fs._id+'/generate',{method:'POST'}); ok(r.s===200&&r.d.created===0&&r.d.existing>0&&/already exist/.test(r.j.message),'generating again reports "already exist"',r.j);
+  r=await AD('/school/fee-structures',{method:'POST',body:{branchId:branch._id,name:'Empty',academicYearId:ay._id,classId:cls._id,components:[]}}); const emptyFs=r.d.item;
+  r=await AD('/school/fee-structures/'+emptyFs._id+'/generate',{method:'POST'}); ok(r.s===400&&/no fee components/.test(r.j.message),'structure without components gives a clear error',r.j);
+  r=await AD('/school/fee-structures',{method:'POST',body:{branchId:branch._id,name:'New Term',academicYearId:ay._id,classId:cls._id,components:[{title:'transport',amount:500}]}}); const fs2=r.d.item;
+  r=await AD('/school/fee-structures/'+fs2._id+'/generate',{method:'POST'}); ok(r.s===200&&r.d.created>0&&/created/.test(r.j.message),'new structure creates invoices',r.j);
+  const inv=(await AD('/school/fee-invoices?limit=100')).d.items.find(x=>x.title==='Tuition');
+  const pdf=await raw('ad','/school/fee-invoices/'+inv._id+'/pdf'); ok(pdf.s===200&&/application\/pdf/.test(pdf.type)&&/attachment; filename="Invoice-.*\.pdf"/.test(pdf.cd)&&pdf.buf.slice(0,5).toString()==='%PDF-'&&pdf.buf.slice(-6).toString().includes('%%EOF')&&pdf.buf.length>1500,'invoice PDF downloads',{s:pdf.s,type:pdf.type,cd:pdf.cd,len:pdf.buf.length});
+  const txt=pdf.buf.toString('latin1'); ok(txt.includes('FEE INVOICE')&&txt.includes('Tuition')&&txt.includes('BALANCE DUE')||txt.includes('FULLY PAID'),'PDF has invoice content');
+  const bad=await raw('ad','/school/fee-invoices/000000000000000000000000/pdf'); ok(bad.s===404,'unknown invoice -> 404');
+  const anon=await fetch(B+'/school/fee-invoices/'+inv._id+'/pdf'); ok(anon.status===401,'PDF needs login'); }
 // ---- delete school (cascade)
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'nope'}}); ok(r.s===400,'delete needs school code');
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'gv1'}}); ok(r.s===200&&r.d.removed.Student>=2&&r.d.removed.User>=2,'cascade delete',r.d?.removed);

@@ -23,6 +23,7 @@ app.use(cors({
   origin: (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',').map((o) => o.trim()),
   credentials: true,
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Client'],
+  exposedHeaders: ['Content-Disposition'],
 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());

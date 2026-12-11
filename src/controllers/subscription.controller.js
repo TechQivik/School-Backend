@@ -31,6 +31,9 @@ export const assignSubscription = asyncHandler(async (req, res) => {
   ]);
   if (!school) throw new HttpError(404, 'School not found.');
   if (!plan) throw new HttpError(404, 'Active subscription plan not found.');
+  await syncExpired();
+  const running = await Subscription.findOne({ schoolId, status: 'ACTIVE', endDate: { $gte: new Date() } }).populate('planId', 'name').lean();
+  if (running) throw new HttpError(409, `${school.name} already has an active ${running.planId?.name || ''} plan (valid till ${new Date(running.endDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}). Cancel it first to assign a new plan.`.replace('  ', ' '));
   const start = new Date(startDate);
   const end = endDate ? new Date(endDate) : new Date(start);
   if (!endDate) {

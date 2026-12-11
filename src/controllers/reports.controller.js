@@ -7,6 +7,7 @@ import Branch from '../models/Branch.js';
 import { Student, Teacher, Parent, ClassRoom, Admission } from '../models/academic.models.js';
 import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Notification, InventoryItem } from '../models/ops.models.js';
 import { syncExpired, monthlyValue } from '../utils/subscriptions.js';
+import { effectiveMatrix } from '../utils/permissions.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const monthKey = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -155,8 +156,10 @@ const utcDay = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUT
 
 export const schoolDashboard = asyncHandler(async (req, res) => {
   if (req.query.branchId && !mongoose.isValidObjectId(req.query.branchId)) throw new HttpError(400, 'Invalid branchId.');
-  const has = (m) => req.tenant.modules.has(m);
   const schoolId = req.user.schoolId;
+  // Teachers and school admins only see the blocks for modules their access allows (View ticked).
+  const perms = ['TEACHER', 'SCHOOL_ADMIN'].includes(req.user.role) ? await effectiveMatrix(req.user.role, schoolId, req.user._id) : null;
+  const has = (m) => req.tenant.modules.has(m) && (!perms || !perms[m] || perms[m].includes('view'));
   const base = { schoolId, ...(req.query.branchId ? { branchId: new mongoose.Types.ObjectId(req.query.branchId) } : {}) };
   const now = new Date(), today = utcDay(now), tomorrow = new Date(+today + 86400000), week = new Date(+today - 6 * 86400000);
   const sub = req.tenant.subscription;

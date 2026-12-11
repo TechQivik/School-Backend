@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 //   schoolId = <school>  -> that school's own setting, set by its School Admin (wins over the platform default)
 const s = new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null },
-  role: { type: String, enum: ['TEACHER'], required: true },
+  role: { type: String, enum: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], required: true },
   moduleKey: { type: String, required: true },
   actions: [{ type: String, enum: ['view', 'create', 'edit', 'delete'] }],
 }, { timestamps: true });

@@ -1,8 +1,9 @@
 import { Student, Teacher, Admission, ClassRoom } from '../models/academic.models.js';
 import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll } from '../models/ops.models.js';
 import mongoose from 'mongoose';
-import { validateRecord } from '../utils/validation.js';
 import Branch from '../models/Branch.js';
+import School from '../models/School.js';
+import { buildInvoicePdf } from '../utils/invoicePdf.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
@@ -71,7 +72,6 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
-  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId, createdBy: req.user._id });
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
@@ -127,14 +127,36 @@ export const publishExam = asyncHandler(async (req, res) => {
 export const generateInvoices = asyncHandler(async (req, res) => {
   const fs = await FeeStructure.findOne({ _id: req.params.id, ...branchFilter(req) });
   if (!fs) throw new HttpError(404, 'Fee structure not found.');
+  const comps = (fs.components || []).filter((c) => c.title && Number(c.amount) > 0);
+  if (!comps.length) throw new HttpError(400, 'This fee structure has no fee components. Edit it and add at least one component with a title and an amount.');
   const students = await Student.find({ schoolId: fs.schoolId, branchId: fs.branchId, status: 'ACTIVE', ...(fs.classId ? { classId: fs.classId } : {}) }).select('_id').lean();
+  if (!students.length) throw new HttpError(400, fs.classId ? 'There are no active students in the class chosen for this fee structure.' : 'There are no active students in this branch yet.');
   const ops = [];
-  for (const st of students) for (const c of fs.components) {
+  for (const st of students) for (const c of comps) {
     ops.push({ updateOne: { filter: { studentId: st._id, structureId: fs._id, title: c.title },
       update: { $setOnInsert: { schoolId: fs.schoolId, branchId: fs.branchId, amount: c.amount, dueDate: c.dueDate, createdBy: req.user._id } }, upsert: true } });
   }
-  if (ops.length) await FeeInvoice.bulkWrite(ops);
-  res.json({ success: true, message: `Invoices ensured for ${students.length} students.` });
+  const r = await FeeInvoice.bulkWrite(ops);
+  const created = r.upsertedCount || 0, existing = ops.length - created;
+  res.json({ success: true, message: created ? `${created} invoice(s) created for ${students.length} student(s)${existing ? `; ${existing} already existed` : ''}.` : `Nothing new to create: all ${existing} invoice(s) already exist.`, data: { created, existing, students: students.length } });
+});
+
+// GET /school/fee-invoices/:id/pdf — downloadable invoice with the payment history.
+export const invoicePdf = asyncHandler(async (req, res) => {
+  const inv = await FeeInvoice.findOne({ _id: req.params.id, schoolId: req.user.schoolId }).lean();
+  if (!inv) throw new HttpError(404, 'Invoice not found.');
+  if (['PARENT', 'STUDENT'].includes(req.user.role)) {
+    const family = await loadFamily(req);
+    if (!family.students.some((st) => String(st._id) === String(inv.studentId))) throw new HttpError(404, 'Invoice not found.');
+  } else if (req.user.role !== 'SCHOOL_ADMIN' && String(inv.branchId) !== String(req.user.branchId)) throw new HttpError(404, 'Invoice not found.');
+  const [school, student] = await Promise.all([School.findById(inv.schoolId).select('name city state').lean(), Student.findById(inv.studentId).select('name admissionNo classId').lean()]);
+  const cls = student?.classId ? await ClassRoom.findById(student.classId).select('name section').lean() : null;
+  const buf = buildInvoicePdf({ inv, school, student, cls });
+  const safe = `${student?.name || 'student'}-${inv.title || 'invoice'}`.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="Invoice-${safe}.pdf"`);
+  res.setHeader('Content-Length', buf.length);
+  res.end(buf);
 });
 export const recordPayment = asyncHandler(async (req, res) => {
   const { amount, mode = 'CASH', ref } = req.body || {};
