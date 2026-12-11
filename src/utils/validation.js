@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import HttpError from './httpError.js';
+import { normalizeTime } from './normalize.js';
 
 // Business rules checked on every create and edit (website and mobile app both go through here).
 // `data` is what the user sent; for an edit it is merged with the saved record first, so a rule like
@@ -126,9 +127,19 @@ const RULES = {
 export async function validateRecord(path, Model, req, data, existing = null, branchId = null) {
   for (const k of ['rollNo', 'admissionNo', 'staffId', 'phone', 'email', 'driverPhone', 'name', 'code']) if (typeof data[k] === 'string') data[k] = data[k].trim();
   if (typeof data.email === 'string') data.email = data.email.toLowerCase();
+  if (path === 'timetable') {
+    // Accept "8.50", "8:50 PM" … and store 24h "HH:MM" (same as normalize.js); older saved values are read the same way.
+    for (const k of ['startTime', 'endTime']) {
+      if (data[k] === undefined || data[k] === '') continue;
+      const t = normalizeTime(data[k]);
+      if (t === null) throw new HttpError(400, `${k === 'startTime' ? 'Start' : 'End'} time is not a valid time.`);
+      data[k] = t;
+    }
+  }
   const rule = RULES[path];
   if (!rule) return;
   const merged = { ...(existing || {}), ...data };
+  if (path === 'timetable') for (const k of ['startTime', 'endTime']) if (merged[k]) merged[k] = normalizeTime(merged[k]) ?? merged[k];
   if (!has(merged.branchId)) merged.branchId = existing?.branchId || branchId || undefined;
   if (merged.branchId === undefined) delete merged.branchId;
   await rule(Model, req, merged, existing?._id || null);
