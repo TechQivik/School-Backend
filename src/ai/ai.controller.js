@@ -13,7 +13,7 @@ const SCHOOL_LIMIT = () => Number(process.env.AI_SCHOOL_DAILY_LIMIT) || 400;
 const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 const SAFETY = 'Rules: be kind, simple and age-appropriate. Never give medical, psychological, legal or disciplinary judgements; suggest talking to the class teacher or school office instead. Never invent marks, fees, dates or names. Politely decline anything unsafe or unrelated to school and learning.';
-
+ 
 /** Daily limits per user and per school. Throws 429 when used up. */
 async function checkLimit(req) {
   const { day } = indiaToday();
