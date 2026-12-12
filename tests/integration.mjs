@@ -195,6 +195,28 @@ r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:
   const txt=pdf.buf.toString('latin1'); ok(txt.includes('FEE INVOICE')&&txt.includes('Tuition')&&txt.includes('BALANCE DUE')||txt.includes('FULLY PAID'),'PDF has invoice content');
   const bad=await raw('ad','/school/fee-invoices/000000000000000000000000/pdf'); ok(bad.s===404,'unknown invoice -> 404');
   const anon=await fetch(B+'/school/fee-invoices/'+inv._id+'/pdf'); ok(anon.status===401,'PDF needs login'); }
+// ---- every subscription module shows up in User roles; plan changes can be pushed to schools
+{ const q='?schoolId='+school._id;
+  let cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id));
+  await SA('/subscriptions/'+cur._id,{method:'PATCH',body:{modules:[...new Set([...cur.modules,'STUDENT_ATTENDANCE','AI_ASSISTANT','CHAT','REPORTS','MULTI_BRANCH','ONLINE_PAYMENT'])]}});
+  r=await SA('/admin/roles'+q); const need=['STUDENT_ATTENDANCE','AI_ASSISTANT','CHAT','REPORTS','MULTI_BRANCH','ONLINE_PAYMENT']; ok(need.every(m=>r.d.modules.includes(m)&&r.d.matrix.SCHOOL_ADMIN[m]),'all subscription modules are listed in User roles',r.d?.modules);
+  ok(r.d.matrix.PARENT.STUDENT_ATTENDANCE.includes('view')&&r.d.matrix.PARENT.ONLINE_PAYMENT.includes('create')&&r.d.matrix.TEACHER.STUDENT_ATTENDANCE.includes('create'),'sensible defaults for attendance / online payment');
+  r=await AD('/school/tenant'); ok(r.d.modules.includes('AI_ASSISTANT')&&r.d.permissions.CHAT.includes('view'),'modules reach /school/tenant permissions (mobile)');
+  const full=Object.fromEntries(Object.entries((await SA('/admin/roles'+q)).d.matrix.SCHOOL_ADMIN));
+  r=await SA('/admin/roles/SCHOOL_ADMIN/permissions'+q,{method:'PUT',body:{permissions:{...full,STUDENT_ATTENDANCE:[]}}}); ok(r.s===200,'super admin hides attendance from the school admin');
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-01',classId:cls._id,branchId:branch._id,records:[]}}); ok(r.s===403,'hidden module is enforced on the server',r.s);
+  r=await AD('/school/dashboard'); ok(r.s===200&&!r.d.attendance,'hidden attendance disappears from the dashboard');
+  await SA('/admin/roles/SCHOOL_ADMIN/reset'+q,{method:'POST'});
+  // plan edit -> schools
+  cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id));
+  r=await SA('/plans'); ok(r.d.items.find(x=>x._id===cur.planId._id).schoolCount>=1,'plans list shows how many schools use each plan');
+  r=await SA('/plans/'+cur.planId._id,{method:'PATCH',body:{modules:['STUDENTS','FEES']}}); ok(r.s===200&&r.d.updatedSubscriptions===0,'plan edit alone leaves schools untouched');
+  cur=(await SA('/subscriptions')).d.items.find(x=>x._id===cur._id); ok(cur.modules.length>2,'school keeps its own copy of modules');
+  r=await SA('/plans/'+cur.planId._id,{method:'PATCH',body:{modules:['STUDENTS','FEES','TRANSPORT'],applyToSchools:true}}); ok(r.s===200&&r.d.updatedSubscriptions>=1&&/now use the new modules/.test(r.j.message),'plan edit applied to schools',r.j);
+  cur=(await SA('/subscriptions')).d.items.find(x=>x._id===cur._id); ok(cur.modules.join()==='STUDENTS,FEES,TRANSPORT','school subscription follows the plan');
+  r=await SA('/admin/roles'+q); ok(r.d.modules.join()==='STUDENTS,FEES,TRANSPORT'||(r.d.modules.length===3&&r.d.modules.includes('TRANSPORT')),'User roles list follows the plan',r.d?.modules);
+  const back=['STUDENTS','TEACHERS','PARENTS','ADMISSIONS','ACADEMIC_YEAR','LEAVE','EXAMS','FEES','TIMETABLE','NOTIFICATIONS','TRANSPORT','INVENTORY','EVENTS','MEETINGS','MULTI_BRANCH','REPORTS'];
+  await SA('/plans/'+cur.planId._id,{method:'PATCH',body:{modules:back,applyToSchools:true}}); }
 // ---- delete school (cascade)
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'nope'}}); ok(r.s===400,'delete needs school code');
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'gv1'}}); ok(r.s===200&&r.d.removed.Student>=2&&r.d.removed.User>=2,'cascade delete',r.d?.removed);

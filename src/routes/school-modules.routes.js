@@ -15,7 +15,7 @@ import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
 import * as TA from '../controllers/teacherAccess.controller.js';
-import { effectiveMatrix, gate } from '../utils/permissions.js';
+import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
@@ -33,8 +33,20 @@ router.delete('/users/:id', authorize(...ADMIN), U.deleteSchoolUser);
 // School settings, reports and role setup (School Admin)
 router.get('/profile', authorize(...ADMIN), ST.readSchoolProfile);
 router.patch('/profile', authorize(...ADMIN), ST.saveSchoolProfile);
+// Modules that are not plain CRUD screens still need a row in User roles (and in /school/tenant permissions for the mobile app).
+const SCH = ['SCHOOL_ADMIN'], STAFF = ['SCHOOL_ADMIN', 'TEACHER'], EVERYONE = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+registerDefaults('STUDENT_ATTENDANCE', { readRoles: EVERYONE, createRoles: STAFF, editRoles: STAFF });
+registerDefaults('STAFF_ATTENDANCE', { readRoles: STAFF, createRoles: SCH, editRoles: SCH });
+registerDefaults('ONLINE_PAYMENT', { readRoles: ['SCHOOL_ADMIN', 'PARENT'], createRoles: ['SCHOOL_ADMIN', 'PARENT'], editRoles: SCH });
+registerDefaults('CHAT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: EVERYONE });
+registerDefaults('ONLINE_ADMISSION', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
+registerDefaults('REPORTS', { readRoles: SCH, createRoles: [], editRoles: [] });
+registerDefaults('WEBSITE', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
+registerDefaults('MULTI_BRANCH', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
+registerDefaults('AI_ASSISTANT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: [] });
+
 router.get('/dashboard', authorize(...ADMIN, 'TEACHER'), RP.schoolDashboard);
-router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), RP.schoolOverview);
+router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), gate('view', ADMIN, 'REPORTS'), RP.schoolOverview);
 router.get('/teacher-access', authorize(...ADMIN), TA.context);
 router.post('/teacher-access/logins', authorize(...ADMIN), TA.createLogin);
 router.get('/teacher-access/:userId', authorize(...ADMIN), TA.read);
@@ -46,11 +58,12 @@ router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
 router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
 // Parent / student: the children linked to this login (used by the app's "My children" card)
 router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
-router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), C.createBranchWithLimit);
+router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), gate('create', ADMIN, 'MULTI_BRANCH'), C.createBranchWithLimit);
 
 // Custom-logic endpoints (must be registered before the generic /:id routes)
-router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(req.body?.type === 'STAFF' ? 'STAFF_ATTENDANCE' : 'STUDENT_ATTENDANCE')(req, res, next), C.markAttendance);
-router.get('/attendance/summary', authorize(...T), requireModule('STUDENT_ATTENDANCE'), C.attendanceSummary);
+const attModule = (req) => (req.body?.type === 'STAFF' ? 'STAFF_ATTENDANCE' : 'STUDENT_ATTENDANCE');
+router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('create', T, attModule(req))(req, res, next), C.markAttendance);
+router.get('/attendance/summary', authorize(...T), requireModule('STUDENT_ATTENDANCE'), gate('view', T, 'STUDENT_ATTENDANCE'), C.attendanceSummary);
 router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
@@ -64,7 +77,7 @@ router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
 router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);
 
 // AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.
-const aiGate = [authorize(...ALL), requireModule('AI_ASSISTANT')];
+const aiGate = [authorize(...ALL), requireModule('AI_ASSISTANT'), gate('create', ALL, 'AI_ASSISTANT')];
 router.post('/ai/chat', ...aiGate, AI.chat);
 router.post('/ai/homework-help', ...aiGate, AI.homeworkHelp);
 router.post('/ai/translate', ...aiGate, AI.translate);

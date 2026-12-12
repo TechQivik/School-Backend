@@ -3,8 +3,12 @@ import SubscriptionPlan from '../models/SubscriptionPlan.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 export const listPlans = asyncHandler(async (_req, res) => {
-  const plans = await SubscriptionPlan.find().sort({ price: 1 }).lean();
-  res.json({ success: true, data: { items: plans } });
+  const [plans, counts] = await Promise.all([
+    SubscriptionPlan.find().sort({ price: 1 }).lean(),
+    Subscription.aggregate([{ $match: { status: { $in: ['ACTIVE', 'PENDING'] } } }, { $group: { _id: '$planId', n: { $sum: 1 } } }]),
+  ]);
+  const n = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
+  res.json({ success: true, data: { items: plans.map((p) => ({ ...p, schoolCount: n[String(p._id)] || 0 })) } });
 });
 export const createPlan = asyncHandler(async (req, res) => {
   const { name, code, price, billingCycle = 'YEARLY', description = '', maxStudents = 500, maxBranches = 1, modules = [] } = req.body || {};
@@ -19,7 +23,15 @@ export const updatePlan = asyncHandler(async (req, res) => {
   if (!Object.keys(update).length) throw new HttpError(400, 'No valid plan fields supplied.');
   const plan = await SubscriptionPlan.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
   if (!plan) throw new HttpError(404, 'Plan not found.');
-  res.json({ success: true, data: { plan } });
+  // Schools keep a copy of the plan's modules/limits made when they subscribed. With applyToSchools the copy is refreshed,
+  // so the school's menus and the User roles screens follow the plan. (This replaces per-school "Module access" changes.)
+  let updated = 0;
+  if (req.body?.applyToSchools === true) {
+    const set = {};
+    for (const k of ['modules', 'maxStudents', 'maxBranches']) if (update[k] !== undefined) set[k] = plan[k];
+    if (Object.keys(set).length) updated = (await Subscription.updateMany({ planId: plan._id, status: { $in: ['ACTIVE', 'PENDING'] } }, { $set: set })).modifiedCount || 0;
+  }
+  res.json({ success: true, message: updated ? `Plan updated. ${updated} school subscription(s) now use the new modules and limits.` : 'Plan updated.', data: { plan, updatedSubscriptions: updated } });
 });
 
 export const deletePlan = asyncHandler(async (req, res) => {
