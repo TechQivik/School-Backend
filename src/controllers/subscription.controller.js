@@ -5,7 +5,8 @@ import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { syncExpired, retireOtherActive } from '../utils/subscriptions.js';
 
-const STATUSES = ['PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED'];
+const STATUSES = ['PENDING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'CANCELLED'];
+const SUSPENDED_MSG = 'This school is suspended. Set the school back to Active on the Schools page first.';
 const validDate = (d) => d instanceof Date && !Number.isNaN(d.getTime());
 
 export const listSubscriptions = asyncHandler(async (req, res) => {
@@ -31,6 +32,7 @@ export const assignSubscription = asyncHandler(async (req, res) => {
   ]);
   if (!school) throw new HttpError(404, 'School not found.');
   if (!plan) throw new HttpError(404, 'Active subscription plan not found.');
+  if (school.status === 'SUSPENDED') throw new HttpError(409, SUSPENDED_MSG);
   await syncExpired();
   const running = await Subscription.findOne({ schoolId, status: 'ACTIVE', endDate: { $gte: new Date() } }).populate('planId', 'name').lean();
   if (running) throw new HttpError(409, `${school.name} already has an active ${running.planId?.name || ''} plan (valid till ${new Date(running.endDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}). Cancel it first to assign a new plan.`.replace('  ', ' '));
@@ -57,7 +59,10 @@ export const updateSubscription = asyncHandler(async (req, res) => {
   const wasActive = sub.status === 'ACTIVE';
   if (status !== undefined) {
     if (!STATUSES.includes(status)) throw new HttpError(400, 'Invalid status.');
+    if (status === 'ACTIVE' && sub.status !== 'ACTIVE' && (await School.findById(sub.schoolId).select('status').lean())?.status === 'SUSPENDED') throw new HttpError(409, SUSPENDED_MSG);
     sub.status = status;
+    if (status !== 'SUSPENDED') sub.suspendedAt = undefined;
+    else if (!sub.suspendedAt) sub.suspendedAt = new Date();
     if (status === 'CANCELLED' && !sub.cancelledAt) { sub.cancelledAt = new Date(); sub.endedReason = 'CANCELLED'; if (cancelReason !== undefined) sub.cancelReason = String(cancelReason).slice(0, 300); }
     if (status !== 'CANCELLED') { sub.cancelledAt = undefined; sub.cancelReason = ''; sub.endedReason = status === 'EXPIRED' ? 'EXPIRED' : undefined; }
   }
@@ -111,7 +116,8 @@ export const reactivateSubscription = asyncHandler(async (req, res) => {
   if (sub.status === 'ACTIVE') throw new HttpError(409, 'This subscription is already active.');
   if (sub.status === 'EXPIRED' && sub.endedReason === 'RENEWED') throw new HttpError(409, 'This subscription was replaced by a newer plan. Assign or edit a subscription instead.');
   if (sub.endDate < new Date()) throw new HttpError(400, 'This subscription has passed its end date. Edit it with a new end date, or assign / renew a plan.');
-  Object.assign(sub, { status: 'ACTIVE', cancelledAt: undefined, cancelReason: '', endedReason: undefined });
+  if ((await School.findById(sub.schoolId).select('status').lean())?.status === 'SUSPENDED') throw new HttpError(409, SUSPENDED_MSG);
+  Object.assign(sub, { status: 'ACTIVE', cancelledAt: undefined, cancelReason: '', endedReason: undefined, suspendedAt: undefined });
   await sub.save();
   await retireOtherActive(sub.schoolId, sub._id, 'RENEWED');
   res.json({ success: true, message: 'Subscription reactivated.', data: { subscription: sub } });

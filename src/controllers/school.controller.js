@@ -6,6 +6,7 @@ import SubscriptionPlan from '../models/SubscriptionPlan.js';
 import Subscription from '../models/Subscription.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { syncSchoolSubscriptions } from '../utils/subscriptions.js';
 
 export const listSchools = asyncHandler(async (req, res) => {
   const { search = '', status, page = 1, limit = 20 } = req.query;
@@ -88,7 +89,11 @@ export const updateSchoolStatus = asyncHandler(async (req, res) => {
   if (!['ACTIVE', 'PENDING', 'SUSPENDED'].includes(status)) throw new HttpError(400, 'Invalid school status.');
   const school = await School.findByIdAndUpdate(req.params.id, { status }, { returnDocument: 'after', runValidators: true });
   if (!school) throw new HttpError(404, 'School not found.');
-  res.json({ success: true, data: { school } });
+  const sync = await syncSchoolSubscriptions(school._id, status);   // keep the subscription status in step with the school
+  const message = status === 'SUSPENDED'
+    ? `School suspended.${sync.suspended ? ' Its subscription is suspended too.' : ''}`
+    : status === 'ACTIVE' ? `School is active.${sync.restored ? ' Its subscription is active again.' : ''}` : 'School status updated.';
+  res.json({ success: true, message, data: { school, subscription: sync } });
 });
 
 export const updateSchool = asyncHandler(async (req, res) => {

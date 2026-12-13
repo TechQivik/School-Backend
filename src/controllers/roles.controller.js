@@ -3,7 +3,7 @@ import User from '../models/User.js';
 import School from '../models/School.js';
 import Subscription from '../models/Subscription.js';
 import RolePermission from '../models/RolePermission.js';
-import { MODULES } from '../config/modules.js';
+import { MODULES, expandModules } from '../config/modules.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ACTIONS, MANAGED_BY, defaultMatrix, effectiveMatrix, platformMatrix, clearPermissionCache, registeredModules } from '../utils/permissions.js';
@@ -34,7 +34,7 @@ async function planModules(scope) {
   const all = registeredModules();
   if (!scope) return all;
   const sub = await Subscription.findOne({ schoolId: scope, status: 'ACTIVE', endDate: { $gte: new Date() } }).select('modules').lean();
-  return sub ? all.filter((m) => sub.modules.includes(m)) : all;
+  return sub ? all.filter((m) => expandModules(sub.modules).has(m)) : all;
 }
 
 export const listRoles = asyncHandler(async (req, res) => {
@@ -57,7 +57,7 @@ export const saveRolePermissions = asyncHandler(async (req, res) => {
   if (!canEdit(req, role, scope)) throw new HttpError(403, MANAGED_BY[role] ? `The ${META[role].label} setting is managed by the ${MANAGED_BY[role] === 'SUPER_ADMIN' ? 'Super Admin' : 'School Admin'}.` : 'This role is fixed and cannot be edited.');
   const perms = req.body?.permissions;
   if (!perms || typeof perms !== 'object') throw new HttpError(400, 'permissions object is required.');
-  const known = new Set(MODULES);
+  const known = new Set([...MODULES, ...registeredModules()]);
   const adminMatrix = !isSuper(req) ? await effectiveMatrix('SCHOOL_ADMIN', scope) : null;
   const ops = [];
   for (const [moduleKey, actions] of Object.entries(perms)) {
