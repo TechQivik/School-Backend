@@ -2,6 +2,13 @@ import RolePermission from '../models/RolePermission.js';
 import UserPermission from '../models/UserPermission.js';
 import { AcademicYear } from '../models/academic.models.js';
 import HttpError from './httpError.js';
+import { INCLUDED_WITH } from '../config/modules.js';
+
+// Settings saved before a module got its own row (e.g. CLASSES split from STUDENTS) follow the parent module's row.
+function inherit(map, prefix = '') {
+  for (const [child, parent] of Object.entries(INCLUDED_WITH)) if (!map.has(prefix + child) && map.has(prefix + parent)) map.set(prefix + child, new Set(map.get(prefix + parent)));
+  return map;
+}
 
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 // Only the TEACHER role is configurable. PARENT / STUDENT access is fixed by the route rules plus the
@@ -35,6 +42,7 @@ export async function userOverrides(userId, schoolId) {
   const map = new Map();
   const year = await AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
   if (year) for (const r of await UserPermission.find({ userId, academicYearId: year._id }).lean()) map.set(r.moduleKey, new Set(r.actions));
+  inherit(map);
   userCache.set(key, { at: Date.now(), map });
   return map;
 }
@@ -46,6 +54,7 @@ async function overridesFor(schoolId) {
   const map = new Map();
   for (const r of rows.filter((x) => !x.schoolId)) map.set(`${r.role}:${r.moduleKey}`, new Set(r.actions)); // platform default
   for (const r of rows.filter((x) => x.schoolId)) map.set(`${r.role}:${r.moduleKey}`, new Set(r.actions));  // school override wins
+  for (const role of EDITABLE_ROLES) inherit(map, `${role}:`);
   cache.set(key, { at: Date.now(), map });
   return map;
 }
@@ -73,7 +82,7 @@ export async function effectiveMatrix(role, schoolId = null, userId = null) {
 const adminCanView = (o, m) => { const row = o.get(`SCHOOL_ADMIN:${m}`); return !row || row.has('view'); };
 export async function platformMatrix(role) { // Super Admin view: platform rows only
   const rows = await RolePermission.find({ schoolId: null, role }).lean();
-  const o = new Map(rows.map((r) => [r.moduleKey, new Set(r.actions)]));
+  const o = inherit(new Map(rows.map((r) => [r.moduleKey, new Set(r.actions)])));
   const out = {};
   for (const m of registeredModules()) out[m] = [...(o.get(m) || defaults.get(m)?.[role] || [])];
   return out;
