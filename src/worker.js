@@ -19,12 +19,14 @@ export class ApiServer extends DurableObject {
   }
 
   fetch(request) {
+    setAiBinding(this.env.AI, this.env); // re-read on every request, so a newly added secret is picked up at once
     return handleAsNodeRequest(PORT, request);
   }
 }
 
 export default {
   fetch(request, env) {
+    setAiBinding(env.AI, env);
     // One shared instance. locationHint 'apac' places it near the MongoDB Atlas Mumbai cluster.
     const id = env.API_SERVER.idFromName('main');
     return env.API_SERVER.get(id, { locationHint: 'apac' }).fetch(request);
