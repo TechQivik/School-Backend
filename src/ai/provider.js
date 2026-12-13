@@ -82,7 +82,9 @@ const anthropic = {
   model: () => cfg('ANTHROPIC_MODEL') || 'claude-haiku-5-5',
   async call(messages, { maxTokens, temperature, schema }) {
     const { system, turns } = splitSystem(messages);
-    const body = { model: this.model(), max_tokens: maxTokens, temperature, system: system || undefined, messages: turns };
+    // Newer Claude models (Haiku 5.5 and later) choose their own sampling: sending `temperature` is rejected.
+    const body = { model: this.model(), max_tokens: maxTokens, system: system || undefined, messages: turns };
+    if (cfg('ANTHROPIC_TEMPERATURE') === 'on') body.temperature = temperature;   // only for older models, if ever needed
     if (schema) { // forced tool call = guaranteed JSON in the requested shape
       body.tools = [{ name: 'answer', description: 'Return the result in this exact structure.', input_schema: schema }];
       body.tool_choice = { type: 'tool', name: 'answer' };
