@@ -1,132 +1,230 @@
-// AI provider layer (Cloudflare Workers AI). Kept separate so another vendor can be swapped in later.
-// The Workers AI binding is handed over by src/worker.js; under plain Node (npm run dev) there is none,
-// and AI endpoints answer 503 "AI is not available".
+// AI provider layer. One place that talks to the AI vendors, so the rest of the app never changes.
+//
+// Which AI is used (Cloudflare → school-backend → Settings → Variables and secrets):
+//   ANTHROPIC_API_KEY (Secret)  → Claude      (model: ANTHROPIC_MODEL, default claude-haiku-5-5)
+//   OPENAI_API_KEY    (Secret)  → OpenAI      (model: OPENAI_MODEL,    default gpt-4o-mini)
+//   GEMINI_API_KEY    (Secret)  → Google      (model: GEMINI_MODEL,    default gemini-2.5-flash)
+//   (always last)               → Cloudflare Workers AI (free daily allowance, binding "AI")
+// Every provider that has a key is tried in that order; if one fails (no credit, outage, bad key) the next one answers.
+// AI_PROVIDER=openai (or gemini / anthropic / cloudflare) puts that one first.
 import HttpError from '../utils/httpError.js';
 
 let ai = null;
-export const setAiBinding = (binding) => { ai = binding || null; };
-export const aiAvailable = () => !!ai;
+let envVars = {};
+export const setAiBinding = (binding, env = {}) => { ai = binding || null; envVars = env || {}; };
+const cfg = (k) => process.env?.[k] || envVars?.[k] || '';
 
-// Models are tried in order: if Cloudflare retires or rejects one, the next one is used.
-// (Cloudflare retired @cf/meta/llama-3.1-8b-instruct on 30 May 2026 – keep these lists up to date:
-//  https://developers.cloudflare.com/workers-ai/models/)
+// ---------------------------------------------------------------- Cloudflare Workers AI (free fallback)
+// Cloudflare retired @cf/meta/llama-3.1-8b-instruct on 30 May 2026 – keep these lists up to date:
+// https://developers.cloudflare.com/workers-ai/models/
 export const MODELS = {
-  // chat / explanations / translation fallback: cheap & fast first
-  chat: ['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8'],
-  // quizzes / puzzles: llama-3.3-70b supports JSON mode; the 8B fallback is asked for JSON in plain text
+  chat: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast'],
   json: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast'],
   toIndic: '@cf/ai4bharat/indictrans2-en-indic-1B',
 };
-// Only these accept response_format (JSON mode); for the others we ask for JSON in the prompt.
 const JSON_MODE = new Set(['@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
 
 const INDIC = { ta: 'tam_Taml', hi: 'hin_Deva', te: 'tel_Telu', ml: 'mal_Mlym', kn: 'kan_Knda' };
-export const LANGS = { en: 'English', ...{ ta: 'Tamil', hi: 'Hindi', te: 'Telugu', ml: 'Malayalam', kn: 'Kannada' } };
+export const LANGS = { en: 'English', ta: 'Tamil', hi: 'Hindi', te: 'Telugu', ml: 'Malayalam', kn: 'Kannada' };
 
 const isQuota = (msg) => /neuron|quota|daily limit|rate limit|429|capacity|exceeded/i.test(msg);
+const BUSY = 'The AI assistant is busy or has reached today’s limit. Please try again later.';
 
-async function run(model, input) {
-  if (!ai) throw new HttpError(503, 'AI is not available on this server.');
-  try {
-    return await ai.run(model, input);
-  } catch (err) {
-    const msg = String(err?.message || err);
-    // The real reason goes to the Cloudflare logs (Workers → school-backend → Logs).
-    console.error(`[AI] ${model} failed: ${msg}`);
-    if (isQuota(msg)) throw new HttpError(503, 'The AI assistant is busy or has reached today’s limit. Please try again later.');
-    // Short reason in brackets so the problem can be seen from the app / browser without opening the logs.
-    const e = new HttpError(502, `The AI assistant could not answer right now. Please try again. (${model.split('/').pop()}: ${msg.slice(0, 140)})`);
-    e.cause = msg;
-    throw e;
-  }
+class ProviderError extends Error {
+  constructor(provider, msg, { quota = false } = {}) { super(`${provider}: ${msg}`); this.provider = provider; this.quota = quota; }
 }
 
-/** Tries each model in turn; stops early on a quota error (another model would hit the same limit). */
-async function runFirst(models, makeInput) {
-  let last;
-  for (const m of models) {
+// ---------------------------------------------------------------- helpers
+const splitSystem = (messages) => ({
+  system: messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n'),
+  // user/assistant turns, merged so roles alternate and the first one is "user" (Claude and Gemini require that)
+  turns: messages.filter((m) => m.role !== 'system').reduce((a, m) => {
+    const role = m.role === 'assistant' ? 'assistant' : 'user';
+    if (!a.length && role === 'assistant') return a;
+    if (a.length && a[a.length - 1].role === role) a[a.length - 1].content += `\n\n${m.content}`;
+    else a.push({ role, content: String(m.content) });
+    return a;
+  }, []),
+});
+const parseJson = (v) => {
+  if (v && typeof v === 'object') return v;
+  const s = String(v ?? '').replace(/^```(?:json)?|```$/gim, '').trim();
+  const found = s.match(/\{[\s\S]*\}/);
+  return JSON.parse(found ? found[0] : s);
+};
+async function post(provider, url, headers, body) {
+  let res;
+  try {
+    res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  } catch (e) { throw new ProviderError(provider, `network: ${e?.message || e}`); }
+  const text = await res.text();
+  let data; try { data = JSON.parse(text); } catch { data = null; }
+  if (!res.ok) {
+    const msg = data?.error?.message || data?.error?.type || text.slice(0, 200) || `HTTP ${res.status}`;
+    throw new ProviderError(provider, `HTTP ${res.status} ${msg}`, { quota: res.status === 429 });
+  }
+  return data;
+}
+
+// ---------------------------------------------------------------- vendors
+const anthropic = {
+  name: 'anthropic',
+  ok: () => !!cfg('ANTHROPIC_API_KEY'),
+  model: () => cfg('ANTHROPIC_MODEL') || 'claude-haiku-5-5',
+  async call(messages, { maxTokens, temperature, schema }) {
+    const { system, turns } = splitSystem(messages);
+    const body = { model: this.model(), max_tokens: maxTokens, temperature, system: system || undefined, messages: turns };
+    if (schema) { // forced tool call = guaranteed JSON in the requested shape
+      body.tools = [{ name: 'answer', description: 'Return the result in this exact structure.', input_schema: schema }];
+      body.tool_choice = { type: 'tool', name: 'answer' };
+    }
+    const d = await post('anthropic', 'https://api.anthropic.com/v1/messages', { 'x-api-key': cfg('ANTHROPIC_API_KEY'), 'anthropic-version': '2023-06-01' }, body);
+    if (schema) { const t = (d.content || []).find((c) => c.type === 'tool_use'); if (t?.input) return t.input; }
+    return (d.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
+  },
+};
+const openai = {
+  name: 'openai',
+  ok: () => !!cfg('OPENAI_API_KEY'),
+  model: () => cfg('OPENAI_MODEL') || 'gpt-4o-mini',
+  async call(messages, { maxTokens, temperature, schema }) {
+    const body = { model: this.model(), messages, max_completion_tokens: maxTokens };
+    if (!/^(gpt-5|o\d)/.test(this.model())) body.temperature = temperature; // reasoning models only accept the default
+    if (schema) body.response_format = { type: 'json_schema', json_schema: { name: 'answer', schema, strict: false } };
+    const d = await post('openai', 'https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${cfg('OPENAI_API_KEY')}` }, body);
+    const out = d.choices?.[0]?.message?.content?.trim() || '';
+    return schema ? parseJson(out) : out;
+  },
+};
+const gemini = {
+  name: 'gemini',
+  ok: () => !!cfg('GEMINI_API_KEY'),
+  model: () => cfg('GEMINI_MODEL') || 'gemini-2.5-flash',
+  async call(messages, { maxTokens, temperature, schema }) {
+    const { system, turns } = splitSystem(messages);
+    const body = {
+      contents: turns.map((t) => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.content }] })),
+      generationConfig: { maxOutputTokens: maxTokens, temperature, ...(schema ? { responseMimeType: 'application/json' } : {}) },
+    };
+    const sys = schema ? `${system}\n\nReply ONLY with JSON matching this JSON schema: ${JSON.stringify(schema)}` : system;
+    if (sys) body.systemInstruction = { parts: [{ text: sys }] };
+    const d = await post('gemini', `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model())}:generateContent`, { 'x-goog-api-key': cfg('GEMINI_API_KEY') }, body);
+    const out = (d.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    return schema ? parseJson(out) : out;
+  },
+};
+const cloudflare = {
+  name: 'cloudflare',
+  ok: () => !!ai,
+  model: () => MODELS.chat[0],
+  async call(messages, { maxTokens, temperature, schema }) {
+    let last;
+    for (const model of schema ? MODELS.json : MODELS.chat) {
+      try {
+        const input = !schema ? { messages, max_tokens: maxTokens, temperature }
+          : JSON_MODE.has(model) ? { messages, max_tokens: maxTokens, temperature, response_format: { type: 'json_schema', json_schema: schema } }
+          : { messages: [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n\nReply ONLY with valid JSON (no other text) matching this JSON schema: ${JSON.stringify(schema)}` }], max_tokens: maxTokens, temperature };
+        const r = await ai.run(model, input);
+        const v = r?.response ?? r?.result?.response ?? r;
+        return schema ? parseJson(v) : String(typeof v === 'string' ? v : '').trim();
+      } catch (err) {
+        const msg = String(err?.message || err);
+        last = new ProviderError('cloudflare', `${model.split('/').pop()}: ${msg}`, { quota: isQuota(msg) });
+        if (last.quota) break; // another Cloudflare model would hit the same daily limit
+      }
+    }
+    throw last;
+  },
+};
+const ALL = { anthropic, openai, gemini, cloudflare };
+
+/** Providers in the order they are tried: AI_PROVIDER first, then the others that have a key, Cloudflare last. */
+export function providers() {
+  const first = cfg('AI_PROVIDER').toLowerCase();
+  const order = [first, 'anthropic', 'openai', 'gemini', 'cloudflare'].filter((n, i, a) => ALL[n] && a.indexOf(n) === i);
+  return order.map((n) => ALL[n]).filter((p) => p.ok());
+}
+export const aiAvailable = () => providers().length > 0;
+
+async function runAll(messages, opts) {
+  const list = providers();
+  if (!list.length) throw new HttpError(503, 'AI is not available on this server.');
+  const errors = [];
+  for (const p of list) {
     try {
-      return { model: m, out: await run(m, makeInput(m)) };
+      const out = await p.call(messages, opts);
+      if (opts.schema ? out && typeof out === 'object' : String(out || '').trim()) {
+        if (opts.check && !opts.check(out)) { errors.push(`${p.name}: answer failed the quality check`); console.error(`[AI] ${p.name} answer failed the quality check`); continue; }
+        return { out, provider: p.name };
+      }
+      errors.push(`${p.name}: empty answer`);
     } catch (e) {
-      last = e;
-      if (e.statusCode === 503) throw e;
+      // The real reason goes to the Cloudflare logs (Workers → school-backend → Logs).
+      console.error(`[AI] ${e?.message || e}`);
+      errors.push(String(e?.message || e).slice(0, 160));
+      if (e?.quota && p === list[list.length - 1]) throw new HttpError(503, BUSY);
     }
   }
-  throw last || new HttpError(502, 'The AI assistant could not answer right now. Please try again.');
+  const e = new HttpError(502, `The AI assistant could not answer right now. Please try again. (${errors[errors.length - 1] || 'no answer'})`);
+  e.cause = errors.join(' | ');
+  throw e;
 }
-
-const textOf = (r) => String(typeof r === 'string' ? r : r?.response ?? r?.result?.response ?? '').trim();
 
 /** Chat-style text generation. Returns plain text. */
-export async function generate(messages, { maxTokens = 450, temperature = 0.4 } = {}) {
-  const { out: r } = await runFirst(MODELS.chat, () => ({ messages, max_tokens: maxTokens, temperature }));
-  const out = textOf(r);
-  if (!out) throw new HttpError(502, 'The AI assistant could not answer right now. Please try again.');
-  return out;
-}
-
-/** JSON-mode generation that follows `schema`. Returns the parsed object. */
-export async function generateJson(messages, schema, { maxTokens = 1200, temperature = 0.6 } = {}) {
-  // Models without JSON mode get the schema in the prompt and must reply with JSON only.
-  const plain = [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n\nReply ONLY with valid JSON (no other text) matching this JSON schema: ${JSON.stringify(schema)}` }];
-  let lastErr;
-  for (const model of MODELS.json) {
-    try {
-      const { out: r } = await runFirst([model], (m) => (JSON_MODE.has(m)
-        ? { messages, max_tokens: maxTokens, temperature, response_format: { type: 'json_schema', json_schema: schema } }
-        : { messages: plain, max_tokens: maxTokens, temperature }));
-      let v = r?.response ?? r;
-      if (typeof v === 'string') {
-        const found = v.match(/\{[\s\S]*\}/);
-        v = JSON.parse(found ? found[0] : v);
-      }
-      if (v && typeof v === 'object') return v;
-    } catch (e) {
-      lastErr = e;
-      if (e?.statusCode === 503) throw e; // daily limit: don't burn more
-      if (!(e instanceof HttpError)) console.error(`[AI] ${model} returned unreadable JSON`);
-    }
-  }
-  throw lastErr instanceof HttpError && lastErr.statusCode === 503 ? lastErr
-    : new HttpError(502, `The AI could not prepare that right now. Please try again.${lastErr?.cause ? ` (${String(lastErr.cause).slice(0, 140)})` : ''}`);
+export async function generate(messages, { maxTokens = 600, temperature = 0.4 } = {}) {
+  return (await runAll(messages, { maxTokens, temperature })).out.trim();
 }
 
 /**
- * Diagnostic: asks every model a tiny question and reports which ones work.
+ * Structured generation following `schema` (JSON schema). Returns the parsed object.
+ * `check(obj)` may reject a weak answer – then the next provider is asked.
+ */
+export async function generateJson(messages, schema, { maxTokens = 1500, temperature = 0.6, check } = {}) {
+  try {
+    return (await runAll(messages, { maxTokens, temperature, schema, check })).out;
+  } catch (e) {
+    if (e?.statusCode === 503) throw e;
+    throw new HttpError(502, `The AI could not prepare that right now. Please try again.${e?.cause ? ` (${String(e.cause).slice(0, 160)})` : ''}`);
+  }
+}
+
+/**
+ * Diagnostic: asks every configured AI a tiny question and reports which ones work.
  * GET /api/v1/admin/ai-check (Super Admin) – open it in the browser after signing in on the website.
  */
 export async function checkModels() {
-  if (!ai) return { binding: false, note: 'No AI binding. Check that wrangler.jsonc has "ai": { "binding": "AI" } and the backend redeployed.' };
-  const models = [...new Set([...MODELS.chat, ...MODELS.json, MODELS.toIndic])];
+  const order = providers().map((p) => p.name);
   const results = [];
-  for (const m of models) {
+  for (const p of Object.values(ALL)) {
+    if (!p.ok()) { results.push({ provider: p.name, configured: false }); continue; }
     const t0 = Date.now();
     try {
-      const input = m === MODELS.toIndic ? { text: 'Hello', target_language: 'tam_Taml' } : { messages: [{ role: 'user', content: 'Say OK' }], max_tokens: 5 };
-      const r = await ai.run(m, input);
-      results.push({ model: m, ok: true, ms: Date.now() - t0, sample: JSON.stringify(r).slice(0, 80) });
-    } catch (err) {
-      results.push({ model: m, ok: false, ms: Date.now() - t0, error: String(err?.message || err).slice(0, 300) });
+      const out = await p.call([{ role: 'user', content: 'Reply with the word OK.' }], { maxTokens: 10, temperature: 0 });
+      results.push({ provider: p.name, model: p.model(), configured: true, ok: true, ms: Date.now() - t0, sample: String(out).slice(0, 40) });
+    } catch (e) {
+      results.push({ provider: p.name, model: p.model(), configured: true, ok: false, ms: Date.now() - t0, error: String(e?.message || e).slice(0, 300) });
     }
   }
-  return { binding: true, results };
+  return { order, binding: !!ai, results };
 }
 
-/** Translate text. English -> Indian languages use IndicTrans2; anything -> English uses the chat model. */
+/**
+ * Translate text. With Claude / OpenAI / Gemini configured, that model translates (better Tamil);
+ * otherwise English -> Indian languages use IndicTrans2 on Cloudflare.
+ */
 export async function translate(text, target) {
-  if (INDIC[target]) {
+  const external = providers().some((p) => p.name !== 'cloudflare');
+  if (INDIC[target] && !external && ai) {
     try {
-      const r = await run(MODELS.toIndic, { text, target_language: INDIC[target] });
+      const r = await ai.run(MODELS.toIndic, { text, target_language: INDIC[target] });
       const t = Array.isArray(r?.translations) ? r.translations.map((x) => (typeof x === 'string' ? x : x?.translation ?? x?.text ?? '')).join('\n') : r?.translated_text ?? '';
       if (t.trim()) return t.trim();
     } catch (e) {
-      if (e?.statusCode === 503) throw e;
-      // translation model unavailable: fall back to the chat model below
+      if (isQuota(String(e?.message || e))) throw new HttpError(503, BUSY);
     }
-    // fall back to the chat model if the translation model returned nothing usable
   }
   return generate([
-    { role: 'system', content: `You are a precise translator. Translate the user's text into ${LANGS[target] || 'English'}. Keep names, numbers, dates and amounts exactly as they are. Reply with the translation only.` },
+    { role: 'system', content: `You are a precise translator for an Indian school app. Translate the user's text into natural, simple ${LANGS[target] || 'English'} that a parent would understand. Keep names, numbers, dates, amounts and class names exactly as they are. Reply with the translation only.` },
     { role: 'user', content: text },
-  ], { maxTokens: 900, temperature: 0.1 });
+  ], { maxTokens: 1200, temperature: 0.1 });
 }

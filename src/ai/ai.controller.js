@@ -64,7 +64,7 @@ export const chat = withLimit('CHAT', async (req) => {
   const system = [
     `You are Qivi, the friendly assistant in the "Smart School AI" app by TechQivik. You are talking to ${who}.`,
     context ? `Answer questions about the school ONLY from this SCHOOL DATA (JSON). If the answer is not in it, say you don't have that information yet and suggest checking with the school office.\nSCHOOL DATA: ${JSON.stringify(context)}` : 'You have no student data. Help with general school and teaching questions.',
-    'You may also explain school subjects simply. Keep answers short (under 120 words), warm and clear; use short bullet points for lists; use ₹ for money.' + lang,
+    'You may also explain school subjects simply. Keep answers short (under 150 words), warm, accurate and clear; if unsure, say so instead of guessing; use short bullet points for lists; use ₹ for money.' + lang,
     SAFETY,
   ].join('\n\n');
   const reply = await generate([{ role: 'system', content: system }, ...history, { role: 'user', content: message }]);
@@ -122,23 +122,47 @@ Write 3 to 5 short bullet points (start each with an emoji) covering what matter
 
 const QUIZ_SCHEMA = {
   type: 'object',
-  properties: { questions: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, answerIndex: { type: 'integer' }, explanation: { type: 'string' } }, required: ['question', 'options', 'answerIndex', 'explanation'] } } },
+  properties: { questions: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, minItems: 4, maxItems: 4 }, answerIndex: { type: 'integer', minimum: 0, maximum: 3 }, explanation: { type: 'string' } }, required: ['question', 'options', 'answerIndex', 'explanation'] } } },
   required: ['questions'],
 };
+// Cleans the AI's quiz: 4 distinct options, a valid answer, no duplicates. Accepts small format slips (answer as text / "2").
+function normalizeQuiz(out, count) {
+  const seen = new Set();
+  return (Array.isArray(out?.questions) ? out.questions : [])
+    .map((q) => {
+      const options = (Array.isArray(q?.options) ? q.options : []).map((o) => clean(typeof o === 'string' ? o : o?.text ?? o, 120)).filter(Boolean).slice(0, 4);
+      let answerIndex = Number.parseInt(q?.answerIndex, 10);
+      if (!(answerIndex >= 0 && answerIndex < 4) && typeof q?.answer === 'string') answerIndex = options.findIndex((o) => o.toLowerCase() === clean(q.answer, 120).toLowerCase());
+      return { question: clean(q?.question, 300), options, answerIndex, explanation: clean(q?.explanation, 300) };
+    })
+    .filter((q) => q.question && q.options.length === 4 && new Set(q.options.map((o) => o.toLowerCase())).size === 4
+      && Number.isInteger(q.answerIndex) && q.answerIndex >= 0 && q.answerIndex < 4
+      && !seen.has(q.question.toLowerCase()) && seen.add(q.question.toLowerCase()))
+    .slice(0, count);
+}
 // POST /school/ai/quiz { subject, topic?, count?, childId? }
 export const quiz = withLimit('QUIZ', async (req) => {
   const subject = clean(req.body?.subject, 40) || 'General knowledge';
   const topic = clean(req.body?.topic, 80);
   const count = Math.min(10, Math.max(3, Number(req.body?.count) || 5));
   const { level } = await learnerLevel(req);
+  const need = Math.min(count, 3);
   const out = await generateJson([
-    { role: 'system', content: `You create fun, accurate multiple-choice quizzes for ${level} students in India. Each question has exactly 4 short options, one correct answer (answerIndex 0-3) and a one-sentence explanation. Vary the position of the correct answer. Age-appropriate only.` },
-    { role: 'user', content: `Make ${count} questions on ${subject}${topic ? ': ' + topic : ''}.` },
-  ], QUIZ_SCHEMA);
-  const questions = (out?.questions || [])
-    .filter((q) => q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length === 4 && q.options.every((o) => typeof o === 'string' && o.trim()) && Number.isInteger(q.answerIndex) && q.answerIndex >= 0 && q.answerIndex < 4)
-    .slice(0, count)
-    .map((q) => ({ question: clean(q.question, 300), options: q.options.map((o) => clean(o, 120)), answerIndex: q.answerIndex, explanation: clean(q.explanation, 300) }));
+    { role: 'system', content: `You are an experienced Indian school teacher writing a quiz for ${level} students (CBSE / State board syllabus level).
+Rules:
+- Every question must be factually correct, clear and have exactly ONE correct answer.
+- Exactly 4 short options; the 3 wrong options must be believable but clearly wrong.
+- Spread the correct answer across positions A–D (answerIndex 0–3).
+- Match the difficulty to ${level}; mix easy and slightly harder questions; no trick questions.
+- explanation: one friendly sentence that teaches why the answer is right.
+- Use Indian context (₹, Indian names, places, festivals) where it fits. Age-appropriate only.
+- For Tamil, write the questions and options in Tamil script.` },
+    { role: 'user', content: `Make ${count} different questions on ${subject}${topic ? `, topic: ${topic}` : ''}.` },
+  ], QUIZ_SCHEMA, { maxTokens: 2200, temperature: 0.7, check: (o) => normalizeQuiz(o, count).length >= need }).catch((e) => {
+    if (e?.statusCode === 502 && /quality check/.test(e.message)) throw new HttpError(502, 'The AI could not prepare a good quiz. Please try again.');
+    throw e;
+  });
+  const questions = normalizeQuiz(out, count);
   if (questions.length < 2) throw new HttpError(502, 'The AI could not prepare a good quiz. Please try again.');
   return { subject, topic, level, questions };
 });
@@ -154,9 +178,9 @@ export const wordPuzzle = withLimit('WORD_PUZZLE', async (req) => {
   const count = Math.min(10, Math.max(3, Number(req.body?.count) || 6));
   const { level } = await learnerLevel(req);
   const out = await generateJson([
-    { role: 'system', content: `You make vocabulary word puzzles for ${level} students. Give single English words (letters only, 4 to 10 letters, no spaces) about the topic, each with a short clue that does not contain the word.` },
-    { role: 'user', content: `Give ${count} words about ${topic}.` },
-  ], WORDS_SCHEMA, { maxTokens: 600 });
+    { role: 'system', content: `You make vocabulary word puzzles for ${level} students in India. Give common single English words (letters A–Z only, 4 to 10 letters, no spaces, no plurals of each other) about the topic that a ${level} student has learnt. Each clue is one short, simple sentence that does not contain the word or its spelling.` },
+    { role: 'user', content: `Give ${count + 2} different words about ${topic}.` },
+  ], WORDS_SCHEMA, { maxTokens: 800, check: (o) => (o?.words || []).filter((w) => /^[A-Za-z]{4,10}$/.test(String(w?.word || '').trim())).length >= 3 });
   const seen = new Set();
   const words = (out?.words || [])
     .map((w) => ({ word: String(w?.word || '').trim().toUpperCase(), hint: clean(w?.hint, 140) }))
