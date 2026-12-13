@@ -15,7 +15,7 @@ app.listen(PORT);
 export class ApiServer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    setAiBinding(env.AI); // Workers AI, used by src/ai
+    setAiBinding(env.AI, env); // Workers AI + API keys (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY), used by src/ai
   }
 
   fetch(request) {
