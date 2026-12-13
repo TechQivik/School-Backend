@@ -7,3 +7,13 @@ export const MODULES = [
 ];
 // Boards supported platform-wide; grading differs per board.
 export const BOARDS = ['MATRIC', 'CBSE', 'ICSE', 'ISC', 'STATE', 'IGCSE'];
+
+// Modules that are not sold separately: they come free with another module of the plan, but still get
+// their own row in User roles / Teacher access. CLASSES (classes & sections) comes with STUDENTS.
+export const INCLUDED_WITH = { CLASSES: 'STUDENTS' };
+// Plan modules + every module that comes with them.
+export function expandModules(list = []) {
+  const set = new Set(list);
+  for (const [child, parent] of Object.entries(INCLUDED_WITH)) if (set.has(parent)) set.add(child);
+  return set;
+}
