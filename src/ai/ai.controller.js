@@ -1,7 +1,9 @@
 // AI features for the app: assistant chat, homework helper, translation, daily summary and learning games.
 import AiUsage from '../models/AiUsage.js';
-import { Homework } from '../models/ops.models.js';
-import { ClassRoom } from '../models/academic.models.js';
+import { Exam, Homework, Mark } from '../models/ops.models.js';
+import GameScore from '../models/GameScore.js';
+import { weekOf } from '../games/games.controller.js';
+import { ClassRoom, Subject } from '../models/academic.models.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { isFamily } from '../utils/family.js';
@@ -120,6 +122,51 @@ Write 3 to 5 short bullet points (start each with an emoji) covering what matter
   res.json({ success: true, data: { summary, cached: false } });
 });
 
+
+// ---------------------------------------------------------------- variety: no repeated questions on "Play again"
+// Recent questions per user + game are remembered on the server (and the app also sends its own list),
+// the AI is told to avoid them, and any repeat that still slips through is dropped.
+const recent = new Map();   // `${userId}:${key}` -> [normalised question / word]
+const RECENT_MAX = 80;
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9஀-௿]+/g, ' ').trim();
+const recentKey = (req, key) => `${req.user._id}:${norm(key).slice(0, 60)}`;
+function avoidList(req, key) {
+  const fromApp = (Array.isArray(req.body?.avoid) ? req.body.avoid : []).slice(-40).map((x) => clean(x, 140)).filter(Boolean);
+  const mine = recent.get(recentKey(req, key)) || [];
+  return [...new Set([...mine.slice(-40), ...fromApp.map(norm)])].filter(Boolean);
+}
+function remember(req, key, items) {
+  const k = recentKey(req, key);
+  const list = [...(recent.get(k) || []), ...items.map(norm)].slice(-RECENT_MAX);
+  recent.set(k, list);
+  if (recent.size > 5000) recent.delete(recent.keys().next().value);
+}
+const isRepeat = (text, avoid) => { const n = norm(text); return !n || avoid.some((a) => a === n || (a.length > 25 && (n.includes(a.slice(0, 40)) || a.includes(n.slice(0, 40))))); };
+const pick = (arr, n) => [...arr].sort(() => Math.random() - 0.5).slice(0, n);
+const SUBTOPICS = {
+  maths: ['fractions', 'decimals', 'place value', 'geometry and shapes', 'measurement', 'time and calendar', 'money', 'word problems', 'patterns', 'multiplication and division', 'perimeter and area', 'data and graphs', 'mental maths', 'percentages', 'ratio'],
+  science: ['plants', 'animals', 'human body', 'food and health', 'water', 'air and weather', 'light and shadows', 'sound', 'magnets', 'electricity', 'force and motion', 'materials', 'space and planets', 'environment', 'simple machines'],
+  english: ['grammar: tenses', 'parts of speech', 'synonyms and antonyms', 'spelling', 'prepositions', 'punctuation', 'idioms', 'one-word substitutes', 'articles', 'singular and plural', 'comprehension of short sentences'],
+  'social science': ['Indian states and capitals', 'rivers and mountains of India', 'freedom struggle', 'Indian constitution', 'maps and directions', 'world continents', 'local government', 'ancient India', 'resources', 'festivals and culture'],
+  'general knowledge': ['inventions', 'sports', 'famous Indians', 'national symbols', 'world wonders', 'animals and birds', 'space', 'books and authors', 'current awareness for kids', 'flags and countries'],
+  computer: ['parts of a computer', 'input and output devices', 'keyboard shortcuts', 'internet safety', 'MS Paint and Word basics', 'storage devices', 'coding basics', 'files and folders'],
+  tamil: ['Tamil letters (uyir, mei)', 'Thirukkural', 'Tamil words and meanings', 'opposites in Tamil', 'Tamil proverbs', 'famous Tamil poets'],
+};
+const THEMES = ['animals', 'food', 'nature', 'school life', 'sports', 'space', 'festivals', 'travel', 'family', 'numbers', 'colours', 'weather', 'jobs', 'history', 'inventions'];
+const STYLES = ['short real-life situations', 'fun facts', 'thinking and reasoning', 'story-based', 'compare and choose', 'odd one out', 'fill in the blank'];
+/** Fresh "angle" for each round so the questions change even for the same subject. */
+function variety(subject, topic) {
+  const key = norm(subject);
+  const subs = SUBTOPICS[key] || SUBTOPICS[Object.keys(SUBTOPICS).find((k) => key.includes(k)) || ''];
+  const focus = topic ? `${topic} (theme for this round: ${pick(THEMES, 1)[0]})` : subs ? `mix of: ${pick(subs, 3).join(', ')}` : `theme: ${pick(THEMES, 2).join(' and ')}`;
+  return { focus, style: pick(STYLES, 2).join(' and '), round: Math.floor(Math.random() * 9000) + 1000 };
+}
+/** Shuffles the options so the right answer moves around. */
+function shuffleQuestion(q) {
+  const order = pick([0, 1, 2, 3], 4);
+  return { ...q, options: order.map((i) => q.options[i]), answerIndex: order.indexOf(q.answerIndex) };
+}
+
 const QUIZ_SCHEMA = {
   type: 'object',
   properties: { questions: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, minItems: 4, maxItems: 4 }, answerIndex: { type: 'integer', minimum: 0, maximum: 3 }, explanation: { type: 'string' } }, required: ['question', 'options', 'answerIndex', 'explanation'] } } },
@@ -140,13 +187,17 @@ function normalizeQuiz(out, count) {
       && !seen.has(q.question.toLowerCase()) && seen.add(q.question.toLowerCase()))
     .slice(0, count);
 }
-// POST /school/ai/quiz { subject, topic?, count?, childId? }
+// POST /school/ai/quiz { subject, topic?, count?, childId?, avoid?: [earlier questions] }
 export const quiz = withLimit('QUIZ', async (req) => {
   const subject = clean(req.body?.subject, 40) || 'General knowledge';
   const topic = clean(req.body?.topic, 80);
   const count = Math.min(10, Math.max(3, Number(req.body?.count) || 5));
   const { level } = await learnerLevel(req);
+  const key = `quiz:${subject}:${topic}`;
+  const avoid = avoidList(req, key);
+  const v = variety(subject, topic);
   const need = Math.min(count, 3);
+  const fresh = (o) => normalizeQuiz(o, count + 4).filter((q) => !isRepeat(q.question, avoid));
   const out = await generateJson([
     { role: 'system', content: `You are an experienced Indian school teacher writing a quiz for ${level} students (CBSE / State board syllabus level).
 Rules:
@@ -156,14 +207,16 @@ Rules:
 - Match the difficulty to ${level}; mix easy and slightly harder questions; no trick questions.
 - explanation: one friendly sentence that teaches why the answer is right.
 - Use Indian context (₹, Indian names, places, festivals) where it fits. Age-appropriate only.
+- Every question must be NEW and different from each other – different facts, not the same question reworded.
 - For Tamil, write the questions and options in Tamil script.` },
-    { role: 'user', content: `Make ${count} different questions on ${subject}${topic ? `, topic: ${topic}` : ''}.` },
-  ], QUIZ_SCHEMA, { maxTokens: 2200, temperature: 0.7, check: (o) => normalizeQuiz(o, count).length >= need }).catch((e) => {
+    { role: 'user', content: `Quiz round #${v.round}. Make ${count + 2} different questions on ${subject} – ${v.focus}. Style: ${v.style}.${avoid.length ? `\nThe student has ALREADY seen these questions, so do NOT ask them again or reword them:\n- ${avoid.slice(-30).join('\n- ')}` : ''}` },
+  ], QUIZ_SCHEMA, { maxTokens: 2600, temperature: 0.9, check: (o) => fresh(o).length >= need }).catch((e) => {
     if (e?.statusCode === 502) throw new HttpError(502, `The AI could not prepare a good quiz. Please try again.${e.cause ? ` (${String(e.cause).slice(0, 160)})` : ''}`);
     throw e;
   });
-  const questions = normalizeQuiz(out, count);
+  const questions = fresh(out).slice(0, count).map(shuffleQuestion);
   if (questions.length < 2) throw new HttpError(502, 'The AI could not prepare a good quiz. Please try again.');
+  remember(req, key, questions.map((q) => q.question));
   return { subject, topic, level, questions };
 });
 
@@ -172,21 +225,27 @@ const WORDS_SCHEMA = {
   properties: { words: { type: 'array', items: { type: 'object', properties: { word: { type: 'string' }, hint: { type: 'string' } }, required: ['word', 'hint'] } } },
   required: ['words'],
 };
-// POST /school/ai/word-puzzle { topic, count?, childId? }
+// POST /school/ai/word-puzzle { topic, count?, childId?, avoid?: [earlier words] }
 export const wordPuzzle = withLimit('WORD_PUZZLE', async (req) => {
   const topic = clean(req.body?.topic, 60) || 'Science';
   const count = Math.min(10, Math.max(3, Number(req.body?.count) || 6));
   const { level } = await learnerLevel(req);
+  const key = `words:${topic}`;
+  const avoid = avoidList(req, key);
+  const v = variety(topic, '');
+  const valid = (o) => {
+    const seen = new Set();
+    return (o?.words || [])
+      .map((w) => ({ word: String(w?.word || '').trim().toUpperCase(), hint: clean(w?.hint, 140) }))
+      .filter((w) => /^[A-Z]{4,10}$/.test(w.word) && w.hint && !w.hint.toUpperCase().includes(w.word) && !avoid.includes(norm(w.word)) && !seen.has(w.word) && seen.add(w.word));
+  };
   const out = await generateJson([
     { role: 'system', content: `You make vocabulary word puzzles for ${level} students in India. Give common single English words (letters A–Z only, 4 to 10 letters, no spaces, no plurals of each other) about the topic that a ${level} student has learnt. Each clue is one short, simple sentence that does not contain the word or its spelling.` },
-    { role: 'user', content: `Give ${count + 2} different words about ${topic}.` },
-  ], WORDS_SCHEMA, { maxTokens: 800, check: (o) => (o?.words || []).filter((w) => /^[A-Za-z]{4,10}$/.test(String(w?.word || '').trim())).length >= 3 });
-  const seen = new Set();
-  const words = (out?.words || [])
-    .map((w) => ({ word: String(w?.word || '').trim().toUpperCase(), hint: clean(w?.hint, 140) }))
-    .filter((w) => /^[A-Z]{4,10}$/.test(w.word) && w.hint && !w.hint.toUpperCase().includes(w.word) && !seen.has(w.word) && seen.add(w.word))
-    .slice(0, count);
+    { role: 'user', content: `Puzzle round #${v.round}. Give ${count + 4} different words about ${topic} (${v.focus}).${avoid.length ? `\nDo NOT use any of these words, the student already had them: ${avoid.slice(-40).join(', ')}` : ''}` },
+  ], WORDS_SCHEMA, { maxTokens: 900, temperature: 0.9, check: (o) => valid(o).length >= 3 });
+  const words = pick(valid(out), count);
   if (words.length < 3) throw new HttpError(502, 'The AI could not prepare the puzzle. Please try again.');
+  remember(req, key, words.map((w) => w.word));
   return { topic, level, words };
 });
 
@@ -195,4 +254,95 @@ export const usage = asyncHandler(async (req, res) => {
   const { day } = indiaToday();
   const rows = await AiUsage.find({ userId: req.user._id, day }).lean();
   res.json({ success: true, data: { used: rows.reduce((a, r) => a + (r.count || 0), 0), limit: USER_LIMIT() } });
+});
+
+// ---------------------------------------------------------------- Parent: weekly report
+const weeklyCache = new Map();
+const safely = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
+/** Marks of the child's recently published exams (last 60 days), by subject – first names / subjects only. */
+async function recentResults(req, child) {
+  if (!req.tenant?.modules?.has?.('EXAMS') || !child.classId) return undefined;
+  const since = new Date(Date.now() - 60 * 864e5);
+  const exams = await safely(() => Exam.find({ schoolId: req.user.schoolId, classId: child.classId, published: true, $or: [{ startDate: { $gte: since } }, { updatedAt: { $gte: since } }] }).sort({ startDate: -1 }).limit(2).lean(), []);
+  const out = [];
+  for (const ex of exams) {
+    const marks = await safely(() => Mark.find({ schoolId: req.user.schoolId, examId: ex._id, studentId: child._id }).lean(), []);
+    if (!marks.length) continue;
+    const subj = new Map((await safely(() => Subject.find({ schoolId: req.user.schoolId, _id: { $in: marks.map((m) => m.subjectId) } }).select('name').lean(), [])).map((x) => [String(x._id), x.name]));
+    const max = new Map((ex.schedule || []).map((r) => [String(r.subjectId), r.maxMarks]));
+    out.push({ exam: ex.name, marks: marks.map((m) => ({ subject: subj.get(String(m.subjectId)) || 'Subject', marks: m.absent ? 'absent' : m.marks, outOf: max.get(String(m.subjectId)) })) });
+  }
+  return out.length ? out : undefined;
+}
+// GET /school/ai/weekly-report?childId=&language=en|ta&refresh=1
+export const weeklyReport = asyncHandler(async (req, res) => {
+  if (!isFamily(req)) throw new HttpError(403, 'The weekly report is for parents and students.');
+  const child = await pickChild(req, req.query.childId);
+  const lang = LANGS[req.query.language] ? req.query.language : 'en';
+  const { day } = indiaToday();
+  const key = `${child._id}:${day}:${lang}`;
+  const hit = weeklyCache.get(key);
+  if (hit && req.query.refresh !== '1') return res.json({ success: true, data: { ...hit, cached: true } });
+  await checkLimit(req);
+  const context = await childContext(req, child);
+  const results = await recentResults(req, child);
+  if (results) context.recentResults = results;
+  const games = await safely(() => GameScore.findOne({ studentId: child._id, week: weekOf() }).lean(), null);
+  if (games) context.learningGamesThisWeek = { points: games.points, gamesPlayed: games.games };
+  const name = context.student.firstName;
+  const report = await generate([
+    { role: 'system', content: `You write a warm, honest WEEKLY progress note about ${name} for ${req.user.role === 'PARENT' ? 'the parent' : name} in the "Smart School AI" app. Use ONLY this SCHOOL DATA: ${JSON.stringify(context)}
+Format:
+1. One-line headline with an emoji.
+2. "✅ Going well" – 2-3 bullets (attendance, homework, marks, games – only what the data shows).
+3. "🎯 To work on" – 1-2 gentle bullets (pending homework, absences, low marks, fees due). Skip if nothing.
+4. "📅 Coming up" – exams, events, homework due. Skip if nothing.
+5. "💡 Tip for home" – one practical 1-sentence activity parents can do this week.
+Under 160 words. Never invent numbers. ${lang === 'en' ? 'Write in English.' : `Write in simple ${LANGS[lang]}.`} ${SAFETY}` },
+    { role: 'user', content: 'Write this week’s report.' },
+  ], { maxTokens: 700, temperature: 0.5 });
+  const data = { report, student: name, className: context.student.class, generatedOn: day };
+  weeklyCache.set(key, data);
+  if (weeklyCache.size > 3000) weeklyCache.delete(weeklyCache.keys().next().value);
+  await record(req, 'WEEKLY_REPORT');
+  res.json({ success: true, data: { ...data, cached: false } });
+});
+
+// ---------------------------------------------------------------- Teacher / admin AI tools
+const TOOLS = {
+  notice: { label: 'Notice', json: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } }, required: ['title', 'body'] },
+    prompt: (i) => `Write a school notice/announcement for ${i.audience || 'parents'} about: ${i.details}. Short clear title (max 8 words) and a polite body (60-120 words) with date/time/what to bring if given. ${i.language === 'both' ? 'Write the body in English, then the same in Tamil.' : i.language === 'ta' ? 'Write in Tamil.' : 'Write in English.'}` },
+  homework: { label: 'Homework', json: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' } }, required: ['title', 'description'] },
+    prompt: (i) => `Create one homework task for ${i.level || 'the class'}${i.subject ? ` in ${i.subject}` : ''} on: ${i.details}. Title max 8 words. Description: clear numbered steps or 5-8 questions a student can finish in 20-30 minutes, with a fun "bonus" question at the end.` },
+  worksheet: { label: 'Worksheet',
+    prompt: (i) => `Make a printable worksheet for ${i.level || 'the class'}${i.subject ? ` (${i.subject})` : ''} on: ${i.details}. Section A: 5 multiple-choice questions. Section B: 5 fill in the blanks. Section C: 3 short-answer questions. Then an "Answer key" section. Use simple numbered plain text, no tables.` },
+  lesson: { label: 'Lesson plan',
+    prompt: (i) => `Write a 40-minute lesson plan for ${i.level || 'the class'}${i.subject ? ` (${i.subject})` : ''} on: ${i.details}. Include: learning objectives, materials, warm-up (5 min), teaching steps with one activity (25 min), quick check questions (5 min), homework idea (5 min). Indian classroom context, practical and low-cost.` },
+  remarks: { label: 'Report card remarks', json: { type: 'object', properties: { remarks: { type: 'array', items: { type: 'string' } } }, required: ['remarks'] },
+    prompt: (i) => `Write 4 different report-card remarks (each 1-2 sentences, positive first, then one area to improve) for a student. Notes from the teacher: ${i.details}. Do not invent marks. ${i.language === 'ta' ? 'Write in Tamil.' : 'Write in English.'}` },
+  message: { label: 'Message to parent',
+    prompt: (i) => `Write a short, polite message from the class teacher to a parent about: ${i.details}. Warm and respectful, under 90 words, ending with an offer to talk. ${i.language === 'both' ? 'Give it in English and then in Tamil.' : i.language === 'ta' ? 'Write in Tamil.' : 'Write in English.'}` },
+};
+// POST /school/ai/teacher-tool { tool, details, subject?, level?, audience?, language? }
+export const teacherTool = withLimit('TEACHER_TOOL', async (req) => {
+  if (!['SCHOOL_ADMIN', 'TEACHER'].includes(req.user.role)) throw new HttpError(403, 'These tools are for teachers and the school admin.');
+  const tool = TOOLS[req.body?.tool];
+  if (!tool) throw new HttpError(400, `Choose one of: ${Object.keys(TOOLS).join(', ')}.`);
+  const input = { details: clean(req.body?.details, 600), subject: clean(req.body?.subject, 40), level: clean(req.body?.level, 40), audience: clean(req.body?.audience, 40), language: ['en', 'ta', 'both'].includes(req.body?.language) ? req.body.language : 'en' };
+  if (input.details.length < 3) throw new HttpError(400, 'Please describe what you need (a few words is enough).');
+  const system = `You are Qivi, a helpful assistant for teachers in Indian schools (CBSE / State board). Be accurate, practical and age-appropriate. Never include personal data such as phone numbers. ${SAFETY}`;
+  const msgs = [{ role: 'system', content: system }, { role: 'user', content: tool.prompt(input) }];
+  if (tool.json) {
+    const out = await generateJson(msgs, tool.json, { maxTokens: 1400, temperature: 0.6 });
+    if (req.body.tool === 'remarks') {
+      const remarks = (out?.remarks || []).map((r) => clean(r, 400)).filter(Boolean).slice(0, 5);
+      if (!remarks.length) throw new HttpError(502, 'The AI could not write remarks. Please try again.');
+      return { tool: req.body.tool, remarks, text: remarks.map((r, i) => `${i + 1}. ${r}`).join('\n\n') };
+    }
+    const title = clean(out?.title, 120), body = String(out?.body ?? out?.description ?? '').trim().slice(0, 3000);
+    if (!title || !body) throw new HttpError(502, 'The AI could not prepare that. Please try again.');
+    return { tool: req.body.tool, title, body, text: `${title}\n\n${body}` };
+  }
+  const text = await generate(msgs, { maxTokens: 1800, temperature: 0.6 });
+  return { tool: req.body.tool, text };
 });
