@@ -159,7 +159,7 @@ Rules:
 - For Tamil, write the questions and options in Tamil script.` },
     { role: 'user', content: `Make ${count} different questions on ${subject}${topic ? `, topic: ${topic}` : ''}.` },
   ], QUIZ_SCHEMA, { maxTokens: 2200, temperature: 0.7, check: (o) => normalizeQuiz(o, count).length >= need }).catch((e) => {
-    if (e?.statusCode === 502 && /quality check/.test(e.message)) throw new HttpError(502, 'The AI could not prepare a good quiz. Please try again.');
+    if (e?.statusCode === 502) throw new HttpError(502, `The AI could not prepare a good quiz. Please try again.${e.cause ? ` (${String(e.cause).slice(0, 160)})` : ''}`);
     throw e;
   });
   const questions = normalizeQuiz(out, count);

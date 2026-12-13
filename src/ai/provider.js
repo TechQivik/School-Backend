@@ -128,20 +128,25 @@ const cloudflare = {
   name: 'cloudflare',
   ok: () => !!ai,
   model: () => MODELS.chat[0],
-  async call(messages, { maxTokens, temperature, schema }) {
+  async call(messages, { maxTokens, temperature, schema, check }) {
+    const asPrompt = () => [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n\nReply ONLY with valid JSON (no other text, no schema, just the data) in this shape: ${JSON.stringify(schema)}` }];
+    // Several attempts: JSON mode on the big model, then plain-prompt JSON on the big and the small model.
+    const attempts = !schema ? MODELS.chat.map((m) => [m, { messages, max_tokens: maxTokens, temperature }])
+      : [...MODELS.json.filter((m) => JSON_MODE.has(m)).map((m) => [m, { messages, max_tokens: maxTokens, temperature, response_format: { type: 'json_schema', json_schema: schema } }]),
+        ...MODELS.json.map((m) => [m, { messages: asPrompt(), max_tokens: maxTokens, temperature }])];
     let last;
-    for (const model of schema ? MODELS.json : MODELS.chat) {
+    for (const [model, input] of attempts) {
       try {
-        const input = !schema ? { messages, max_tokens: maxTokens, temperature }
-          : JSON_MODE.has(model) ? { messages, max_tokens: maxTokens, temperature, response_format: { type: 'json_schema', json_schema: schema } }
-          : { messages: [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n\nReply ONLY with valid JSON (no other text) matching this JSON schema: ${JSON.stringify(schema)}` }], max_tokens: maxTokens, temperature };
         const r = await ai.run(model, input);
         const v = cfText(r);
         if (v === '' || v == null) throw new Error('empty answer');
-        return schema ? parseJson(v) : String(typeof v === 'string' ? v : JSON.stringify(v)).trim();
+        if (!schema) return String(typeof v === 'string' ? v : JSON.stringify(v)).trim();
+        const obj = parseJson(v);
+        if (check && !check(obj)) throw new Error('answer failed the quality check');
+        return obj;
       } catch (err) {
         const msg = String(err?.message || err);
-        last = new ProviderError('cloudflare', `${model.split('/').pop()}: ${msg}`, { quota: isQuota(msg) });
+        last = new ProviderError('cloudflare', `${model.split('/').pop()}: ${msg.slice(0, 160)}`, { quota: isQuota(msg) });
         if (last.quota) break; // another Cloudflare model would hit the same daily limit
       }
     }
@@ -196,7 +201,9 @@ export async function generateJson(messages, schema, { maxTokens = 1500, tempera
     return (await runAll(messages, { maxTokens, temperature, schema, check })).out;
   } catch (e) {
     if (e?.statusCode === 503) throw e;
-    throw new HttpError(502, `The AI could not prepare that right now. Please try again.${e?.cause ? ` (${String(e.cause).slice(0, 160)})` : ''}`);
+    const err = new HttpError(502, `The AI could not prepare that right now. Please try again.${e?.cause ? ` (${String(e.cause).slice(0, 160)})` : ''}`);
+    err.cause = e?.cause;
+    throw err;
   }
 }
 
