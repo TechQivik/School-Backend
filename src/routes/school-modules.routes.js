@@ -11,6 +11,7 @@ import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
+import * as G from '../games/games.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -85,6 +86,11 @@ router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
 router.post('/ai/quiz', ...aiGate, AI.quiz);
 router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
+router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
+router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
+// Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
+router.post('/games/score', authorize(...ALL), G.saveScore);
+router.get('/games/leaderboard', authorize(...ALL), G.leaderboard);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
