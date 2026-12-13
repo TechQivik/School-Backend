@@ -11,7 +11,7 @@ import HttpError from '../utils/httpError.js';
 
 let ai = null;
 let envVars = {};
-export const setAiBinding = (binding, env = {}) => { ai = binding || null; envVars = env || {}; };
+export const setAiBinding = (binding, env) => { ai = binding || ai || null; if (env && typeof env === 'object') envVars = env; };
 const cfg = (k) => process.env?.[k] || envVars?.[k] || '';
 
 // ---------------------------------------------------------------- Cloudflare Workers AI (free fallback)
@@ -215,7 +215,9 @@ export async function checkModels() {
       results.push({ provider: p.name, model: p.model(), configured: true, ok: false, ms: Date.now() - t0, error: String(e?.message || e).slice(0, 300) });
     }
   }
-  return { order, binding: !!ai, results };
+  // Names only (never values): shows whether the server can see each key.
+  const seen = Object.fromEntries(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'AI_PROVIDER'].map((k) => [k, process.env?.[k] ? 'process.env' : envVars?.[k] ? 'env' : 'missing']));
+  return { order, binding: !!ai, seen, results };
 }
 
 /**
