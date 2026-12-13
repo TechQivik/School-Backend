@@ -23,6 +23,15 @@ export const MODELS = {
   toIndic: '@cf/ai4bharat/indictrans2-en-indic-1B',
 };
 const JSON_MODE = new Set(['@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
+// Workers AI answers in two shapes: the classic { response } and (since late 2026) the OpenAI-style
+// { object: 'chat.completion', choices: [{ message: { content } }] }. Read both.
+const cfText = (r) => {
+  if (typeof r === 'string') return r;
+  if (r?.response !== undefined && r?.response !== null) return r.response;
+  if (r?.result?.response !== undefined) return r.result.response;
+  const c = r?.choices?.[0];
+  return c?.message?.content ?? c?.text ?? '';
+};
 
 const INDIC = { ta: 'tam_Taml', hi: 'hin_Deva', te: 'tel_Telu', ml: 'mal_Mlym', kn: 'kan_Knda' };
 export const LANGS = { en: 'English', ta: 'Tamil', hi: 'Hindi', te: 'Telugu', ml: 'Malayalam', kn: 'Kannada' };
@@ -125,8 +134,9 @@ const cloudflare = {
           : JSON_MODE.has(model) ? { messages, max_tokens: maxTokens, temperature, response_format: { type: 'json_schema', json_schema: schema } }
           : { messages: [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n\nReply ONLY with valid JSON (no other text) matching this JSON schema: ${JSON.stringify(schema)}` }], max_tokens: maxTokens, temperature };
         const r = await ai.run(model, input);
-        const v = r?.response ?? r?.result?.response ?? r;
-        return schema ? parseJson(v) : String(typeof v === 'string' ? v : '').trim();
+        const v = cfText(r);
+        if (v === '' || v == null) throw new Error('empty answer');
+        return schema ? parseJson(v) : String(typeof v === 'string' ? v : JSON.stringify(v)).trim();
       } catch (err) {
         const msg = String(err?.message || err);
         last = new ProviderError('cloudflare', `${model.split('/').pop()}: ${msg}`, { quota: isQuota(msg) });
