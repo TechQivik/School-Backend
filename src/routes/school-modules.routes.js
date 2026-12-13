@@ -137,7 +137,7 @@ async function periodBeforeCreate(req, data) {
 const f = (...x) => ['branchId', ...x];
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
-  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
+  ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
