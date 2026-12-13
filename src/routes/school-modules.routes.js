@@ -88,6 +88,8 @@ router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
 router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
 router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
+router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
+router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
 // Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
 router.post('/games/score', authorize(...ALL), G.saveScore);
 router.get('/games/leaderboard', authorize(...ALL), G.leaderboard);
