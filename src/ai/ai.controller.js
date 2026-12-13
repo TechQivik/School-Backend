@@ -9,6 +9,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { isFamily } from '../utils/family.js';
 import { LANGS, generate, generateJson, translate as translateText } from './provider.js';
 import { childContext, indiaToday, pickChild } from './context.js';
+import { schoolFacts } from './school-context.js';
 
 const USER_LIMIT = () => Number(process.env.AI_USER_DAILY_LIMIT) || 40;
 const SCHOOL_LIMIT = () => Number(process.env.AI_SCHOOL_DAILY_LIMIT) || 400;
@@ -53,7 +54,11 @@ async function learnerLevel(req) {
 export const chat = withLimit('CHAT', async (req) => {
   const message = clean(req.body?.message, 1000);
   if (!message) throw new HttpError(400, 'Please type a question.');
-  let context = null, who = 'a school staff member';
+  let context = null, who = 'a school staff member', staffData = null;
+  if (!isFamily(req)) {
+    staffData = await schoolFacts(req).catch(() => null);
+    who = req.user.role === 'SCHOOL_ADMIN' ? 'the School Admin' : 'a teacher';
+  }
   if (isFamily(req)) {
     const child = await pickChild(req, req.body?.childId);
     context = await childContext(req, child);
@@ -65,7 +70,9 @@ export const chat = withLimit('CHAT', async (req) => {
   const lang = LANGS[req.body?.language] ? ` Reply in ${LANGS[req.body.language]}.` : ' Reply in the same language the user writes in (English or Tamil).';
   const system = [
     `You are Qivi, the friendly assistant in the "Smart School AI" app by TechQivik. You are talking to ${who}.`,
-    context ? `Answer questions about the school ONLY from this SCHOOL DATA (JSON). If the answer is not in it, say you don't have that information yet and suggest checking with the school office.\nSCHOOL DATA: ${JSON.stringify(context)}` : 'You have no student data. Help with general school and teaching questions.',
+    context ? `Answer questions about the school ONLY from this SCHOOL DATA (JSON). If the answer is not in it, say you don't have that information yet and suggest checking with the school office.\nSCHOOL DATA: ${JSON.stringify(context)}`
+      : staffData ? `You help ${who} run the school today. For questions about today's attendance, absentees, fees, leave, exams, exam absentees, low marks, homework, admissions, events, stock or birthdays, answer ONLY from this TODAY DATA (${staffData.facts.scope}); give names and numbers exactly as listed and say clearly when something is not in the data. You may also help with general teaching and school-management questions.\nTODAY DATA: ${JSON.stringify(staffData).slice(0, 12000)}`
+      : 'You have no student data. Help with general school and teaching questions.',
     'You may also explain school subjects simply. Keep answers short (under 150 words), warm, accurate and clear; if unsure, say so instead of guessing; use short bullet points for lists; use ₹ for money.' + lang,
     SAFETY,
   ].join('\n\n');
@@ -345,4 +352,61 @@ export const teacherTool = withLimit('TEACHER_TOOL', async (req) => {
   }
   const text = await generate(msgs, { maxTokens: 1800, temperature: 0.6 });
   return { tool: req.body.tool, text };
+});
+
+
+// ---------------------------------------------------------------- School Admin / teacher: "Today at school"
+const briefCache = new Map();
+// GET /school/ai/school-brief?refresh=1&language=en|ta  → AI summary + the lists behind it (lists work even if the AI is down)
+export const schoolBrief = asyncHandler(async (req, res) => {
+  if (!['SCHOOL_ADMIN', 'TEACHER'].includes(req.user.role)) throw new HttpError(403, 'Today at school is for the School Admin and teachers.');
+  const lang = req.query.language === 'ta' ? 'ta' : 'en';
+  const key = `${req.user._id}:${lang}`;
+  const hit = briefCache.get(key);
+  if (hit && Date.now() - hit.at < 15 * 60 * 1000 && req.query.refresh !== '1') return res.json({ success: true, data: { ...hit.data, cached: true } });
+  const data = await schoolFacts(req);
+  let summary = null, aiError = null;
+  try {
+    await checkLimit(req);
+    summary = await generate([
+      { role: 'system', content: `You are Qivi, the school's AI assistant, writing the "Today at school" briefing for ${req.user.role === 'SCHOOL_ADMIN' ? 'the School Admin' : 'a teacher'} (${data.facts.scope}). Use ONLY this DATA: ${JSON.stringify(data).slice(0, 12000)}
+Write:
+1. One headline line with an emoji (overall picture).
+2. 3-6 short bullets of what needs attention today, most urgent first (attendance not marked, absentees, students absent often, pending leave, overdue fees, exam absentees / below-pass marks, homework due, low stock, events, birthdays). Use exact names and numbers from the data; ₹ for money.
+3. "👉 Suggested actions:" 2-3 concrete actions (e.g. call parents of students absent 3+ days, send fee reminder, plan re-test for exam absentees).
+Skip empty topics. Under 170 words. ${lang === 'ta' ? 'Write in simple Tamil.' : 'Write in English.'} Never invent data.` },
+      { role: 'user', content: 'Give me today’s briefing.' },
+    ], { maxTokens: 800, temperature: 0.3 });
+    await record(req, 'SCHOOL_BRIEF');
+  } catch (e) { aiError = e?.message || 'AI summary not available right now.'; }
+  const out = { ...data, summary, aiError, generatedAt: new Date().toISOString() };
+  if (summary) briefCache.set(key, { at: Date.now(), data: out });
+  if (briefCache.size > 2000) briefCache.delete(briefCache.keys().next().value);
+  res.json({ success: true, data: { ...out, cached: false } });
+});
+
+// ---------------------------------------------------------------- Parent / student helpers
+const PARENT_TOOLS = {
+  leave: { json: { type: 'object', properties: { reason: { type: 'string' }, letter: { type: 'string' } }, required: ['reason', 'letter'] },
+    prompt: (i, c) => `Write a leave request for ${c.student.firstName} (${c.student.class || 'student'}) to the class teacher. Situation: ${i.details}. "reason": one clear sentence for the school's leave form (max 25 words). "letter": a short polite leave letter (60-100 words) signed "Parent of ${c.student.firstName}". ${i.language === 'ta' ? 'Write both in Tamil.' : 'Write both in English.'}` },
+  study: { prompt: (i, c) => `Make a simple day-by-day study plan for ${c.student.firstName} (${c.student.class || ''}) using the upcoming exams and timetable in this data: ${JSON.stringify({ upcomingExams: c.upcomingExams, homework: c.homework, timetableToday: c.timetableToday })}. Parent's notes: ${i.details || 'none'}. 30-60 minutes a day, include short breaks, revision of weak topics, one fun activity, sleep on time. If there are no exams in the data, make a 7-day revision plan. Use bullets by day. Under 220 words. ${i.language === 'ta' ? 'Write in Tamil.' : 'Write in English.'}` },
+  teacher: { prompt: (i, c) => `Write a short, polite message from a parent to ${c.student.firstName}'s class teacher about: ${i.details}. Respectful, clear, under 80 words, signed "Parent of ${c.student.firstName}". ${i.language === 'ta' ? 'Write in Tamil.' : i.language === 'both' ? 'Give it in English and then in Tamil.' : 'Write in English.'}` },
+};
+// POST /school/ai/parent-tool { tool: leave|study|teacher, details, childId?, language? }
+export const parentTool = withLimit('PARENT_TOOL', async (req) => {
+  if (!isFamily(req)) throw new HttpError(403, 'These helpers are for parents and students.');
+  const tool = PARENT_TOOLS[req.body?.tool];
+  if (!tool) throw new HttpError(400, `Choose one of: ${Object.keys(PARENT_TOOLS).join(', ')}.`);
+  const input = { details: clean(req.body?.details, 500), language: ['en', 'ta', 'both'].includes(req.body?.language) ? req.body.language : 'en' };
+  if (req.body.tool !== 'study' && input.details.length < 3) throw new HttpError(400, 'Please write a few words about it.');
+  const child = await pickChild(req, req.body?.childId);
+  const c = await childContext(req, child);
+  const msgs = [{ role: 'system', content: `You are Qivi, helping a parent in an Indian school app. Be warm, simple and practical. ${SAFETY}` }, { role: 'user', content: tool.prompt(input, c) }];
+  if (tool.json) {
+    const out = await generateJson(msgs, tool.json, { maxTokens: 900, temperature: 0.4 });
+    const reason = clean(out?.reason, 300), letter = String(out?.letter || '').trim().slice(0, 2000);
+    if (!reason || !letter) throw new HttpError(502, 'The AI could not write that. Please try again.');
+    return { tool: 'leave', reason, letter, text: letter };
+  }
+  return { tool: req.body.tool, text: await generate(msgs, { maxTokens: 1000, temperature: 0.5 }) };
 });
