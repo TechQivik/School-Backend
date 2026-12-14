@@ -4,7 +4,6 @@ import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import School from '../models/School.js';
 import { buildInvoicePdf } from '../utils/invoicePdf.js';
-import { validateRecord } from '../utils/validation.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
@@ -24,6 +23,28 @@ export const markAttendance = asyncHandler(async (req, res) => {
     { schoolId: req.user.schoolId, branchId, type, date: day(date), classId: classId || null },
     { $set: { records, createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true });
   res.json({ success: true, data: { attendance: doc } });
+});
+// GET /school/attendance?type=STUDENT&date=2026-12-10&classId=...   (STAFF: &branchId=... for the school admin)
+// Returns everyone who should be on the sheet together with the status already saved for that day (null = not marked yet).
+export const attendanceSheet = asyncHandler(async (req, res) => {
+  const { type = 'STUDENT', date, classId } = req.query;
+  if (!['STUDENT', 'STAFF'].includes(type)) throw new HttpError(400, 'type must be STUDENT or STAFF.');
+  if (!date || Number.isNaN(new Date(date).getTime())) throw new HttpError(400, 'A valid date is required.');
+  const schoolId = req.user.schoolId; let branchId, people;
+  if (type === 'STUDENT') {
+    if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'classId is required for student attendance.');
+    const cls = await ClassRoom.findOne({ _id: classId, ...branchFilter(req) }).select('branchId').lean();
+    if (!cls) throw new HttpError(404, 'Class not found.');
+    branchId = cls.branchId;
+    people = (await Student.find({ schoolId, branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('name admissionNo').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.admissionNo }));
+  } else {
+    branchId = req.user.role === 'SCHOOL_ADMIN' ? req.query.branchId : req.user.branchId;
+    if (!mongoose.isValidObjectId(branchId) || !(await Branch.exists({ _id: branchId, schoolId }))) throw new HttpError(400, 'A valid branch is required for staff attendance.');
+    people = (await Teacher.find({ schoolId, branchId }).sort({ name: 1 }).select('name staffId').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.staffId }));
+  }
+  const doc = await Attendance.findOne({ schoolId, branchId, type, date: day(date), classId: type === 'STUDENT' ? classId : null }).lean();
+  const saved = new Map((doc?.records || []).map((r) => [String(r.personId), r]));
+  res.json({ success: true, data: { date, type, classId: type === 'STUDENT' ? classId : null, branchId, marked: !!doc, people: people.map((p) => ({ ...p, status: saved.get(String(p.personId))?.status || null, remark: saved.get(String(p.personId))?.remark || '' })) } });
 });
 export const attendanceSummary = asyncHandler(async (req, res) => {
   const { from, to, type = 'STUDENT' } = req.query;
@@ -73,7 +94,6 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
-  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId, createdBy: req.user._id });
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });

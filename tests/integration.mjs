@@ -217,6 +217,21 @@ r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:
   r=await SA('/admin/roles'+q); ok(r.d.modules.join()==='STUDENTS,FEES,TRANSPORT'||(r.d.modules.length===3&&r.d.modules.includes('TRANSPORT')),'User roles list follows the plan',r.d?.modules);
   const back=['STUDENTS','TEACHERS','PARENTS','ADMISSIONS','ACADEMIC_YEAR','LEAVE','EXAMS','FEES','TIMETABLE','NOTIFICATIONS','TRANSPORT','INVENTORY','EVENTS','MEETINGS','MULTI_BRANCH','REPORTS'];
   await SA('/plans/'+cur.planId._id,{method:'PATCH',body:{modules:back,applyToSchools:true}}); }
+// ---- attendance sheet (student + staff)
+{ const cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id));
+  await SA('/subscriptions/'+cur._id,{method:'PATCH',body:{modules:[...new Set([...cur.modules,'STUDENT_ATTENDANCE','STAFF_ATTENDANCE'])]}});
+  const d='2026-12-02';
+  r=await AD(`/school/attendance?type=STUDENT&date=${d}&classId=${cls._id}`); ok(r.s===200&&r.d.people.length>=1&&r.d.marked===false&&r.d.people.every(p=>p.status===null&&p.name),'student sheet lists the class, nothing marked yet',r.j);
+  const ppl=r.d.people;
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:d,classId:cls._id,branchId:branch._id,records:ppl.map((p,i)=>({personId:p.personId,status:i===0?'ABSENT':'PRESENT'}))}}); ok(r.s===200,'mark attendance');
+  r=await AD(`/school/attendance?type=STUDENT&date=${d}&classId=${cls._id}`); ok(r.d.marked===true&&r.d.people[0].status==='ABSENT'&&r.d.people.slice(1).every(p=>p.status==='PRESENT'),'saved statuses come back on the sheet',r.d?.people);
+  r=await AD(`/school/attendance?type=STUDENT&date=${d}`); ok(r.s===400,'class is required');
+  r=await AD(`/school/attendance?type=STUDENT&classId=${cls._id}`); ok(r.s===400,'date is required');
+  r=await AD(`/school/attendance?type=STAFF&date=${d}`); ok(r.s===400,'branch is required for staff');
+  r=await AD(`/school/attendance?type=STAFF&date=${d}&branchId=${branch._id}`); ok(r.s===200&&r.d.people.length>=1&&r.d.people.every(p=>p.name&&p.idNo),'staff sheet lists teachers',r.j);
+  const st=r.d.people;
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STAFF',date:d,branchId:branch._id,records:st.map(p=>({personId:p.personId,status:'PRESENT'}))}}); ok(r.s===200,'mark staff attendance');
+  r=await AD(`/school/attendance?type=STAFF&date=${d}&branchId=${branch._id}`); ok(r.d.marked&&r.d.people.every(p=>p.status==='PRESENT'),'staff statuses saved'); }
 // ---- delete school (cascade)
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'nope'}}); ok(r.s===400,'delete needs school code');
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'gv1'}}); ok(r.s===200&&r.d.removed.Student>=2&&r.d.removed.User>=2,'cascade delete',r.d?.removed);

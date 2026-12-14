@@ -11,7 +11,6 @@ import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
-import * as G from '../games/games.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -62,9 +61,10 @@ router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
 router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), gate('create', ADMIN, 'MULTI_BRANCH'), C.createBranchWithLimit);
 
 // Custom-logic endpoints (must be registered before the generic /:id routes)
-const attModule = (req) => (req.body?.type === 'STAFF' ? 'STAFF_ATTENDANCE' : 'STUDENT_ATTENDANCE');
+const attModule = (req) => ((req.body?.type || req.query?.type) === 'STAFF' ? 'STAFF_ATTENDANCE' : 'STUDENT_ATTENDANCE');
+router.get('/attendance', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSheet);
 router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('create', T, attModule(req))(req, res, next), C.markAttendance);
-router.get('/attendance/summary', authorize(...T), requireModule('STUDENT_ATTENDANCE'), gate('view', T, 'STUDENT_ATTENDANCE'), C.attendanceSummary);
+router.get('/attendance/summary', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSummary);
 router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
@@ -86,13 +86,6 @@ router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
 router.post('/ai/quiz', ...aiGate, AI.quiz);
 router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
-router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
-router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
-router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
-router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
-// Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
-router.post('/games/score', authorize(...ALL), G.saveScore);
-router.get('/games/leaderboard', authorize(...ALL), G.leaderboard);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
@@ -145,7 +138,7 @@ async function periodBeforeCreate(req, data) {
 const f = (...x) => ['branchId', ...x];
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
-  ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
+  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
