@@ -5,7 +5,7 @@ import Branch from '../models/Branch.js';
 import Subscription from '../models/Subscription.js';
 import UserPermission from '../models/UserPermission.js';
 import { AcademicYear, Teacher } from '../models/academic.models.js';
-import { expandModules, INCLUDED_WITH } from '../config/modules.js';
+import { expandModules, INHERIT_ACCESS } from '../config/modules.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ACTIONS, effectiveMatrix, registeredModules, clearPermissionCache } from '../utils/permissions.js';
@@ -57,7 +57,7 @@ export const read = asyncHandler(async (req, res) => {
   const rows = await UserPermission.find({ userId: req.params.userId, academicYearId: year._id }).lean();
   const modules = await planModules(school._id);
   let matrix;
-  if (rows.length) { const m = new Map(rows.map((r) => [r.moduleKey, r.actions])); matrix = Object.fromEntries(registeredModules().map((k) => [k, m.get(k) || m.get(INCLUDED_WITH[k]) || []])); }
+  if (rows.length) { const m = new Map(rows.map((r) => [r.moduleKey, r.actions])); matrix = Object.fromEntries(registeredModules().map((k) => [k, m.get(k) || m.get(INHERIT_ACCESS[k]) || []])); }
   else matrix = await effectiveMatrix('TEACHER', school._id);   // nothing personal yet: start from the role setting
   res.json({ success: true, data: { custom: rows.length > 0, matrix, modules, academicYear: year } });
 });
