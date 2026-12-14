@@ -249,3 +249,24 @@ export async function translate(text, target) {
     { role: 'user', content: text },
   ], { maxTokens: 1200, temperature: 0.1 });
 }
+
+/**
+ * Reads a scanned / image PDF with Claude (needs ANTHROPIC_API_KEY) and returns its text.
+ * Used only when the text could not be taken out of the PDF in the browser.
+ */
+export async function readPdfWithAI(base64, { maxTokens = 8000 } = {}) {
+  if (!anthropic.ok()) throw new HttpError(503, 'Reading scanned PDFs needs the Claude AI key (ANTHROPIC_API_KEY) on the server.');
+  try {
+    const d = await post('anthropic', 'https://api.anthropic.com/v1/messages', { 'x-api-key': cfg('ANTHROPIC_API_KEY'), 'anthropic-version': '2023-06-01' }, {
+      model: anthropic.model(), max_tokens: maxTokens,
+      messages: [{ role: 'user', content: [
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64 } },
+        { type: 'text', text: 'This is a school textbook chapter. Write out all of its teaching text in reading order (headings, paragraphs, definitions, examples, exercises). Keep the original language (English, Tamil, etc.). Skip page numbers, headers/footers and image descriptions. Reply with the text only.' },
+      ] }],
+    });
+    return (d.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
+  } catch (e) {
+    console.error(`[AI] ${e?.message || e}`);
+    throw new HttpError(502, `The AI could not read this PDF. (${String(e?.message || e).slice(0, 140)})`);
+  }
+}
