@@ -25,7 +25,9 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Client'],
   exposedHeaders: ['Content-Disposition'],
 }));
-app.use(express.json({ limit: '1mb' }));
+// 1 MB for normal requests; chapters can carry a scanned PDF for the AI to read (up to ~8 MB).
+const jsonSmall = express.json({ limit: '1mb' }), jsonLarge = express.json({ limit: '12mb' });
+app.use((req, res, next) => (req.path.endsWith('/school/question-bank/chapters') ? jsonLarge : jsonSmall)(req, res, next));
 app.use(cookieParser());
 // Cloudflare Workers forbid timers at startup, so the limiter (which starts a
 // cleanup timer) is created on the first request instead of at module load.
