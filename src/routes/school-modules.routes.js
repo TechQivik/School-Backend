@@ -11,6 +11,10 @@ import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
+import * as G from '../games/games.controller.js';
+import * as E from '../modules/exams.controller.js';
+import * as RC from '../modules/reportcard.controller.js';
+import * as QB from '../modules/questionbank.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -43,6 +47,8 @@ registerDefaults('ONLINE_ADMISSION', { readRoles: SCH, createRoles: SCH, editRol
 registerDefaults('REPORTS', { readRoles: SCH, createRoles: [], editRoles: [] });
 registerDefaults('WEBSITE', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
 registerDefaults('MULTI_BRANCH', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
+registerDefaults('MARKS', { readRoles: STAFF, createRoles: STAFF, editRoles: STAFF });
+registerDefaults('QUESTION_PAPERS', { readRoles: STAFF, createRoles: STAFF, editRoles: STAFF, deleteRoles: STAFF });
 registerDefaults('AI_ASSISTANT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: [] });
 
 router.get('/dashboard', authorize(...ADMIN, 'TEACHER'), RP.schoolDashboard);
@@ -68,9 +74,36 @@ router.get('/attendance/summary', authorize(...T), (req, res, next) => requireMo
 router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
-router.post('/marks', authorize(...T), requireModule('EXAMS'), C.enterMarks);
-router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), C.examResults);
-router.post('/exams/:id/publish', authorize(...ADMIN), requireModule('EXAMS'), C.publishExam);
+// Exams: marks entry, results, report cards (teachers need Exams "edit" to enter marks)
+const ex = (action, roles, key = 'EXAMS') => [authorize(...roles), requireModule('EXAMS'), gate(action, roles, key)];
+const mk = (action) => ex(action, T, 'MARKS'), qp = (action) => ex(action, T, 'QUESTION_PAPERS');
+router.post('/marks', ...mk('edit'), E.enterMarks);
+router.get('/exams/:id/marks-sheet', ...mk('view'), E.marksSheet);
+router.get('/exams/:id/results', ...ex('view', ALL), E.examResults);
+router.get('/my-results', ...ex('view', ['PARENT', 'STUDENT']), E.myResults);
+router.post('/exams/:id/publish', ...ex('edit', ADMIN), E.publishExam);
+router.post('/exams/:id/unpublish', ...ex('edit', ADMIN), E.unpublishExam);
+router.get('/exams/:id/remarks', ...mk('view'), E.getRemarks);
+router.put('/exams/:id/remarks', ...mk('edit'), E.saveRemarks);
+router.post('/exams/:id/remarks/ai', ...mk('edit'), requireModule('AI_ASSISTANT'), E.aiRemarks);
+router.get('/exams/:id/report-card/:studentId', ...ex('view', ALL), E.reportCard);
+router.get('/exams/:id/report-cards', ...ex('view', T), E.reportCard);
+// Report card design (logo, colours, layout) – AI suggests it from the logo the first time
+router.get('/report-card/design', ...ex('view', T), RC.getDesign);
+router.put('/report-card/design', ...ex('edit', ADMIN), RC.saveDesign);
+router.post('/report-card/design/suggest', ...ex('edit', ADMIN), RC.suggestDesign);
+router.post('/report-card/preview', ...ex('view', T), RC.previewDesign);
+// AI question papers from textbook chapters
+router.get('/question-bank/chapters', ...qp('view'), QB.listChapters);
+router.post('/question-bank/chapters', ...qp('create'), QB.addChapter);
+router.delete('/question-bank/chapters/:id', ...qp('delete'), QB.deleteChapter);
+router.post('/question-bank/generate', ...qp('create'), requireModule('AI_ASSISTANT'), QB.generateQuestions);
+router.get('/question-papers', ...qp('view'), QB.listPapers);
+router.post('/question-papers', ...qp('create'), QB.savePaper);
+router.get('/question-papers/:id', ...qp('view'), QB.getPaper);
+router.put('/question-papers/:id', ...qp('edit'), QB.savePaper);
+router.delete('/question-papers/:id', ...qp('delete'), QB.deletePaper);
+router.get('/question-papers/:id/pdf', ...qp('view'), QB.paperPdf);
 router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('FEES'), C.generateInvoices);
 router.get('/fee-invoices/:id/pdf', requireModule('FEES'), gate('view', ALL, 'FEES'), C.invoicePdf);
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
@@ -86,6 +119,13 @@ router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
 router.post('/ai/quiz', ...aiGate, AI.quiz);
 router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
+router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
+router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
+router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
+router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
+// Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
+router.post('/games/score', authorize(...ALL), G.saveScore);
+router.get('/games/leaderboard', authorize(...ALL), G.leaderboard);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
@@ -138,7 +178,7 @@ async function periodBeforeCreate(req, data) {
 const f = (...x) => ['branchId', ...x];
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
-  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
+  ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
