@@ -2,11 +2,11 @@ import RolePermission from '../models/RolePermission.js';
 import UserPermission from '../models/UserPermission.js';
 import { AcademicYear } from '../models/academic.models.js';
 import HttpError from './httpError.js';
-import { INCLUDED_WITH } from '../config/modules.js';
+import { INHERIT_ACCESS } from '../config/modules.js';
 
 // Settings saved before a module got its own row (e.g. CLASSES split from STUDENTS) follow the parent module's row.
 function inherit(map, prefix = '') {
-  for (const [child, parent] of Object.entries(INCLUDED_WITH)) if (!map.has(prefix + child) && map.has(prefix + parent)) map.set(prefix + child, new Set(map.get(prefix + parent)));
+  for (const [child, parent] of Object.entries(INHERIT_ACCESS)) if (!map.has(prefix + child) && map.has(prefix + parent)) map.set(prefix + child, new Set(map.get(prefix + parent)));
   return map;
 }
 
@@ -19,10 +19,10 @@ export const MANAGED_BY = { SCHOOL_ADMIN: 'SUPER_ADMIN', TEACHER: 'SCHOOL_ADMIN'
 
 // moduleKey -> { role -> Set(actions) }. Filled by crudRouter() from the route definitions; used for display + as the default.
 const defaults = new Map();
-export function registerDefaults(moduleKey, { readRoles, createRoles, editRoles }) {
+export function registerDefaults(moduleKey, { readRoles, createRoles, editRoles, deleteRoles = ['SCHOOL_ADMIN'] }) {
   const m = defaults.get(moduleKey) || {};
   const add = (roles, a) => roles.forEach((r) => { (m[r] ||= new Set()).add(a); });
-  add(readRoles, 'view'); add(createRoles, 'create'); add(editRoles, 'edit'); add(['SCHOOL_ADMIN'], 'delete');
+  add(readRoles, 'view'); add(createRoles, 'create'); add(editRoles, 'edit'); add(deleteRoles, 'delete');
   defaults.set(moduleKey, m);
 }
 export const registeredModules = () => [...defaults.keys()];

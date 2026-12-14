@@ -7,3 +7,13 @@ const igcse = (p) => (p >= 90 ? 'A*' : p >= 80 ? 'A' : p >= 70 ? 'B' : p >= 60 ?
 const BOARD_GRADER = { CBSE: cbse, MATRIC: matric, STATE: matric, ICSE: icse, ISC: icse, IGCSE: igcse };
 export const gradeFor = (board, marks, max) => (BOARD_GRADER[board] || matric)(pct(marks, max));
 export const percentage = pct;
+
+const SCALES = {
+  CBSE: [['A1', 91], ['A2', 81], ['B1', 71], ['B2', 61], ['C1', 51], ['C2', 41], ['D', 33], ['E', 0]],
+  MATRIC: [['A+', 90], ['A', 80], ['B+', 70], ['B', 60], ['C', 50], ['D', 35], ['F', 0]],
+  ICSE: [['A*', 90], ['A', 80], ['B', 70], ['C', 60], ['D', 50], ['E', 40], ['F', 0]],
+  IGCSE: [['A*', 90], ['A', 80], ['B', 70], ['C', 60], ['D', 50], ['E', 40], ['F', 30], ['G', 0]],
+};
+SCALES.STATE = SCALES.MATRIC; SCALES.ISC = SCALES.ICSE;
+/** Grade bands of a board, highest first: [{ grade, min }] (min = lowest % for that grade). */
+export const gradeScale = (board) => (SCALES[board] || SCALES.MATRIC).map(([grade, min]) => ({ grade, min }));
