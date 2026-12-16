@@ -24,11 +24,21 @@ export class ApiServer extends DurableObject {
   }
 }
 
+const server = (env) => env.API_SERVER.get(env.API_SERVER.idFromName('main'), { locationHint: 'apac' });
+
 export default {
   fetch(request, env) {
     setAiBinding(env.AI, env);
+    // Internal paths (cron jobs) cannot be called from the internet.
+    if (new URL(request.url).pathname.startsWith('/api/v1/internal/')) return new Response('Not found', { status: 404 });
     // One shared instance. locationHint 'apac' places it near the MongoDB Atlas Mumbai cluster.
-    const id = env.API_SERVER.idFromName('main');
-    return env.API_SERVER.get(id, { locationHint: 'apac' }).fetch(request);
+    return server(env).fetch(request);
+  },
+  // Cron (wrangler.jsonc "triggers"): every 15 minutes send phone notifications whose From date has come
+  // (fee due reminders, scheduled notices). Does nothing until the Firebase secrets are added.
+  scheduled(_event, env, ctx) {
+    setAiBinding(env.AI, env);
+    ctx.waitUntil(server(env).fetch('https://internal/api/v1/internal/push-due', { method: 'POST', headers: { 'x-internal-cron': '1' } })
+      .then((r) => r.text()).then((t) => console.log('[cron push]', t.slice(0, 200))).catch((e) => console.error('[cron push]', e.message)));
   },
 };
