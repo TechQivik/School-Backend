@@ -21,6 +21,8 @@ import * as G from '../controllers/groups.controller.js';
 import * as CE from '../controllers/certificate.controller.js';
 import * as QB from '../modules/questionbank.controller.js';
 import * as GM from '../games/games.controller.js';
+import DeviceToken from '../models/DeviceToken.js';
+import { pushConfigured, sendToUsers } from '../utils/push.js';
 import * as RCD from '../modules/reportcard.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
@@ -251,6 +253,28 @@ router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
 // Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
 router.post('/games/score', authorize(...ALL), GM.saveScore);
 router.get('/games/leaderboard', authorize(...ALL), GM.leaderboard);
+
+// ---- Phone notifications (Firebase): the app registers its token after login and removes it at logout.
+router.post('/devices', authorize(...ALL), asyncHandler(async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  if (!token || token.length > 4096) throw new HttpError(400, 'A valid device token is required.');
+  const platform = ['android', 'ios', 'web'].includes(req.body?.platform) ? req.body.platform : 'android';
+  await DeviceToken.findOneAndUpdate({ token }, { $set: { userId: req.user._id, schoolId: req.user.schoolId || null, role: req.user.role, platform, lastSeenAt: new Date() } }, { upsert: true, new: true });
+  res.json({ success: true, data: { registered: true, pushReady: pushConfigured() } });
+}));
+router.delete('/devices', authorize(...ALL), asyncHandler(async (req, res) => {
+  const token = String(req.body?.token || req.query?.token || '').trim();
+  if (token) await DeviceToken.deleteOne({ token, userId: req.user._id });
+  res.json({ success: true, data: { removed: !!token } });
+}));
+router.post('/devices/test', authorize(...ALL), asyncHandler(async (req, res) => {
+  if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (Firebase secrets missing in Cloudflare).');
+  const devices = await DeviceToken.countDocuments({ userId: req.user._id });
+  if (!devices) throw new HttpError(404, 'This phone is not registered for notifications yet. Allow notifications in the app, then try again.');
+  const r = await sendToUsers([req.user._id], { title: 'Test notification ✅', body: `Hello ${String(req.user.name || '').split(' ')[0] || 'there'}! Phone notifications are working.`, data: { url: '/home', source: 'TEST' } });
+  if (!r.sent) throw new HttpError(502, `Could not send: ${r.error || 'Firebase refused the message.'}`);
+  res.json({ success: true, message: `Test notification sent to ${r.sent} device(s).`, data: r });
+}));
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
