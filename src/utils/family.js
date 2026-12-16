@@ -42,6 +42,7 @@ export function familyFilter(path, family, role) {
       return { classId: { $in: classIds } };
     case 'fee-invoices':
     case 'portfolio':
+    case 'extra-curricular':
       return { studentId: { $in: studentIds } };
     case 'leaves':
       return { applicantType: 'STUDENT', applicantId: { $in: idsAnyForm(studentIds) } };
@@ -49,7 +50,7 @@ export function familyFilter(path, family, role) {
       return {
         $or: [
           { audience: 'ALL' },
-          ...(role === 'PARENT' ? [{ audience: 'PARENTS' }] : []),
+          ...(role === 'PARENT' ? [{ audience: 'PARENTS' }] : [{ audience: 'STUDENTS' }]),
           { audience: 'CLASS', classId: { $in: classIds } },
         ],
       };

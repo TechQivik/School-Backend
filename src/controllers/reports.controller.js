@@ -8,6 +8,7 @@ import { Student, Teacher, Parent, ClassRoom, Admission } from '../models/academ
 import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Notification, InventoryItem } from '../models/ops.models.js';
 import { syncExpired, monthlyValue } from '../utils/subscriptions.js';
 import { effectiveMatrix } from '../utils/permissions.js';
+import { groupTotals, sessionPct } from '../utils/attendance.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const monthKey = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -57,16 +58,16 @@ export const schoolOverview = asyncHandler(async (req, res) => {
     Student.countDocuments({ ...base, status: 'ACTIVE' }), Teacher.countDocuments(base),
     Student.aggregate([{ $match: { ...base, status: 'ACTIVE' } }, { $group: { _id: '$classId', n: { $sum: 1 } } }, { $lookup: { from: 'classrooms', localField: '_id', foreignField: '_id', as: 'c' } }, { $project: { students: '$n', name: { $arrayElemAt: ['$c.name', 0] }, section: { $arrayElemAt: ['$c.section', 0] }, board: { $arrayElemAt: ['$c.board', 0] } } }, { $sort: { name: 1 } }]),
     FeeInvoice.aggregate([{ $match: base }, { $group: { _id: null, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' } } }]),
-    Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: from30 } } }, { $unwind: '$records' }, { $group: { _id: '$records.status', n: { $sum: 1 } } }]),
+    Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: from30 } } }, { $unwind: '$records' }, groupTotals(null)]),
     Admission.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
   ]);
   const f = fee[0] || { billed: 0, collected: 0 };
-  const total = att.reduce((a, r) => a + r.n, 0), present = att.filter((r) => ['PRESENT', 'LATE'].includes(r._id)).reduce((a, r) => a + r.n, 0);
+  const attTotal = att[0], total = attTotal?.n || 0;   // marks = people-days; percentage = present sessions / all sessions (forenoon + afternoon)
   res.json({ success: true, data: {
     totals: { students, teachers },
     studentsByClass: byClass.map((r) => ({ label: `${r.name || '?'}-${r.section || ''}`, board: r.board, students: r.students })),
     fees: { billed: f.billed, collected: f.collected, due: f.billed - f.collected, collectionRate: f.billed ? +((f.collected / f.billed) * 100).toFixed(1) : 0 },
-    attendanceLast30Days: { marks: total, presentPercentage: total ? +((present / total) * 100).toFixed(1) : null },
+    attendanceLast30Days: { marks: total, presentPercentage: sessionPct(attTotal) },
     admissionsByStatus: Object.fromEntries(adm.map((r) => [r._id, r.n])),
   } });
 });
@@ -192,10 +193,10 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
   if (has('PARENTS')) jobs.parents = Parent.countDocuments(base);
   if (has('STUDENT_ATTENDANCE')) {
     jobs.attendance = Promise.all([
-      Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: today, $lt: tomorrow } } }, { $unwind: '$records' }, { $group: { _id: '$records.status', n: { $sum: 1 } } }]),
+      Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: today, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals(null)]),
       Attendance.distinct('classId', { ...base, type: 'STUDENT', date: { $gte: today, $lt: tomorrow } }),
       ClassRoom.countDocuments(base),
-      Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: week, $lt: tomorrow } } }, { $unwind: '$records' }, { $group: { _id: { d: { $dateToString: { format: '%Y-%m-%d', date: '$date' } }, s: '$records.status' }, n: { $sum: 1 } } }]),
+      Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: week, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals({ $dateToString: { format: '%Y-%m-%d', date: '$date' } })]),
     ]);
   }
   if (has('FEES')) {
@@ -223,11 +224,12 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
   if (r.parents !== undefined) out.parents = r.parents;
   if (r.attendance) {
     const [todayRows, markedClasses, classCount, weekRows] = r.attendance;
-    const c = Object.fromEntries(todayRows.map((x) => [x._id, x.n])), marked = todayRows.reduce((t, x) => t + x.n, 0);
+    const t = todayRows[0] || { n: 0, sessions: 0, full: 0, none: 0 };
     const days = Array.from({ length: 7 }, (_, i) => new Date(+week + i * 86400000).toISOString().slice(0, 10));
     out.attendance = {
-      today: { marked, present: (c.PRESENT || 0) + (c.LATE || 0) + (c.HALF_DAY || 0), absent: c.ABSENT || 0, leave: c.LEAVE || 0, classesMarked: markedClasses.length, classes: classCount, percentage: marked ? +((((c.PRESENT || 0) + (c.LATE || 0)) / marked) * 100).toFixed(1) : null },
-      last7Days: days.map((d) => { const rows = weekRows.filter((x) => x._id.d === d), t = rows.reduce((a, x) => a + x.n, 0), p = rows.filter((x) => ['PRESENT', 'LATE'].includes(x._id.s)).reduce((a, x) => a + x.n, 0); return { date: d, percentage: t ? +((p / t) * 100).toFixed(1) : null }; }),
+      // present / absent = whole-day; partial = present in only one of forenoon / afternoon; percentage counts both sessions
+      today: { marked: t.n, present: t.full, absent: t.none, partial: t.n - t.full - t.none, classesMarked: markedClasses.length, classes: classCount, percentage: sessionPct(t) },
+      last7Days: days.map((d) => ({ date: d, percentage: sessionPct(weekRows.find((x) => x._id === d)) })),
     };
   }
   if (r.fees) {

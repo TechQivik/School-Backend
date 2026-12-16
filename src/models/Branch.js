@@ -6,6 +6,8 @@ const branchSchema = new mongoose.Schema({
   address: { type: String, trim: true, default: '' },
   city: { type: String, trim: true, default: '' },
   isMain: { type: Boolean, default: false },
+  parentBranchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null, index: true },   // set for a sub-branch: its main branch
+  phone: { type: String, trim: true, default: '' }, incharge: { type: String, trim: true, default: '' },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 branchSchema.index({ schoolId: 1, code: 1 }, { unique: true });

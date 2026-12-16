@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 import authRoutes from './routes/auth.routes.js';
 import schoolRoutes from './routes/school.routes.js';
 import planRoutes from './routes/plan.routes.js';
+import moduleRoutes from './routes/module.routes.js';
 import subscriptionRoutes from './routes/subscription.routes.js';
 import branchRoutes from './routes/branch.routes.js';
 import adminRoutes from './routes/admin.routes.js';
@@ -54,6 +55,7 @@ app.use(async (_req, _res, next) => {
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/schools', schoolRoutes);
 app.use('/api/v1/plans', planRoutes);
+app.use('/api/v1/modules', moduleRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/branches', branchRoutes);
 app.use('/api/v1/admin', adminRoutes);

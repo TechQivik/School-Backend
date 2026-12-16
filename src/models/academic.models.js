@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { tenantModel, oid } from './_base.js';
 import { BOARDS } from '../config/modules.js';
 
@@ -15,6 +16,7 @@ export const ClassRoom = tenantModel('ClassRoom', {
   academicYearId: oid('AcademicYear', { required: true }),
   classTeacherId: oid('Teacher'),
   capacity: { type: Number, default: 40 },
+  group: String,   // 11th / 12th only: a name from the Group master (Bio-Maths, Computer Science ...)
 }, [[{ schoolId: 1, branchId: 1, academicYearId: 1, name: 1, section: 1 }, { unique: true }]]);
 
 export const Subject = tenantModel('Subject', {
@@ -45,8 +47,16 @@ export const Parent = tenantModel('Parent', {
 });
 
 export const Admission = tenantModel('Admission', {
-  applicantName: { type: String, required: true }, dob: Date, appliedClass: String,
+  applicantName: { type: String, required: true }, dob: Date, appliedClass: String, appliedGroup: String,
   guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
   status: { type: String, enum: ['APPLIED', 'SHORTLISTED', 'APPROVED', 'REJECTED', 'ENROLLED'], default: 'APPLIED' },
   studentId: oid('Student'),
 });
+
+// Group master (11th / 12th streams). One list per school, shared by every branch.
+export const GROUP_DEFAULTS = ['Bio-Maths', 'Computer Science', 'Pure Science', 'Accounts', 'History'];
+export const StudentGroup = mongoose.model('StudentGroup', new mongoose.Schema({
+  schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, index: true },
+  name: { type: String, required: true, trim: true },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true }).index({ schoolId: 1, name: 1 }, { unique: true }));

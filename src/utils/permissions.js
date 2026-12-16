@@ -3,6 +3,7 @@ import UserPermission from '../models/UserPermission.js';
 import { AcademicYear } from '../models/academic.models.js';
 import HttpError from './httpError.js';
 import { INHERIT_ACCESS } from '../config/modules.js';
+import { activeModuleKeys } from './moduleCatalog.js';
 
 // Settings saved before a module got its own row (e.g. CLASSES split from STUDENTS) follow the parent module's row.
 function inherit(map, prefix = '') {
@@ -64,7 +65,8 @@ export async function effectiveMatrix(role, schoolId = null, userId = null) {
   const o = await overridesFor(schoolId);
   const mine = role === 'TEACHER' && userId && schoolId ? await userOverrides(userId, schoolId) : null;
   const out = {};
-  for (const m of registeredModules()) {
+  const modules = new Set([...registeredModules(), ...(await activeModuleKeys())]);
+  for (const m of modules) {
     if (role === 'SCHOOL_ADMIN') {            // full access unless the Super Admin narrowed it for this school
       const row = o.get(`SCHOOL_ADMIN:${m}`);
       out[m] = row ? ACTIONS.filter((a) => row.has(a)) : [...ACTIONS];
@@ -84,7 +86,8 @@ export async function platformMatrix(role) { // Super Admin view: platform rows 
   const rows = await RolePermission.find({ schoolId: null, role }).lean();
   const o = inherit(new Map(rows.map((r) => [r.moduleKey, new Set(r.actions)])));
   const out = {};
-  for (const m of registeredModules()) out[m] = [...(o.get(m) || defaults.get(m)?.[role] || [])];
+  const modules = new Set([...registeredModules(), ...(await activeModuleKeys())]);
+  for (const m of modules) out[m] = [...(o.get(m) || defaults.get(m)?.[role] || [])];
   return out;
 }
 

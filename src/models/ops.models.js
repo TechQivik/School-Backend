@@ -4,7 +4,8 @@ export const Attendance = tenantModel('Attendance', {
   type: { type: String, enum: ['STUDENT', 'STAFF'], required: true },
   date: { type: Date, required: true },
   classId: oid('ClassRoom'),
-  records: [{ personId: { type: Object, required: true }, status: { type: String, enum: ['PRESENT', 'ABSENT', 'LATE', 'HALF_DAY', 'LEAVE'], required: true }, remark: String, _id: false }],
+  // forenoon / afternoon are PRESENT or ABSENT; status is derived (PRESENT = both, ABSENT = neither, PARTIAL = one). LATE / HALF_DAY / LEAVE are legacy.
+  records: [{ personId: { type: Object, required: true }, forenoon: { type: String, enum: ['PRESENT', 'ABSENT'] }, afternoon: { type: String, enum: ['PRESENT', 'ABSENT'] }, status: { type: String, enum: ['PRESENT', 'ABSENT', 'PARTIAL', 'LATE', 'HALF_DAY', 'LEAVE'], required: true }, remark: String, _id: false }],
 }, [[{ schoolId: 1, branchId: 1, type: 1, date: 1, classId: 1 }, { unique: true }]]);
 
 export const Homework = tenantModel('Homework', {
@@ -37,6 +38,8 @@ export const FeeStructure = tenantModel('FeeStructure', {
 });
 export const FeeInvoice = tenantModel('FeeInvoice', {
   studentId: oid('Student', { required: true }), structureId: oid('FeeStructure'), title: String,
+  classId: oid('ClassRoom'),                         // the student's class when the invoice was made (class-wise lists)
+  category: { type: String, enum: ['FEES', 'TRANSPORT'], default: 'FEES' }, routeId: oid('TransportRoute'),
   amount: { type: Number, required: true }, discount: { type: Number, default: 0 }, paid: { type: Number, default: 0 },
   dueDate: Date, status: { type: String, enum: ['UNPAID', 'PARTIAL', 'PAID'], default: 'UNPAID' },
   payments: [{ amount: Number, mode: { type: String, enum: ['CASH', 'UPI', 'CARD', 'ONLINE'] }, ref: String, paidAt: { type: Date, default: Date.now }, receiptNo: String, _id: false }],
@@ -46,12 +49,19 @@ export const Period = tenantModel('Timetable', { classId: oid('ClassRoom', { req
   [[{ schoolId: 1, branchId: 1, classId: 1, day: 1, period: 1 }, { unique: true }]]);
 
 export const TransportRoute = tenantModel('TransportRoute', { name: { type: String, required: true }, vehicleNo: String, driverName: String, driverPhone: String, stops: [String], monthlyFee: Number });
-export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
+export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });
 export const Event = tenantModel('Event', { name: { type: String, required: true }, date: Date, description: String, gallery: [String] });
-export const Certificate = tenantModel('Certificate', { studentId: oid('Student', { required: true }), type: { type: String, enum: ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'], required: true }, serialNo: String, issuedOn: { type: Date, default: Date.now }, data: Object });
+export const Certificate = tenantModel('Certificate', { studentId: oid('Student', { required: true }), type: { type: String, enum: ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'], required: true }, serialNo: String, issuedOn: { type: Date, default: Date.now }, remark: String, data: Object });
 export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), category: String, title: String, description: String, mediaUrls: [String], date: Date });
-export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'CLASS'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')] });
+export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
+  fromDate: Date, toDate: Date,      // shown / pushed to parents, teachers and students only between these dates (blank = always)
+  source: String });                   // e.g. MEETING when it was created from a meeting
 export const ChatMessage = tenantModel('ChatMessage', { fromUserId: oid('User', { required: true }), toUserId: oid('User', { required: true }), text: { type: String, required: true } });
-export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: String });
+export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'], default: 'ALL' }, notificationId: oid('Notification') });
+
+// Extra-curricular: one record per student per activity / event they took part in.
+export const EXTRA_CATEGORIES = ['SPORTS', 'ARTS', 'MUSIC', 'DANCE', 'CLUBS', 'NCC_NSS', 'COMPETITION', 'OTHER'];
+export const EXTRA_LEVELS = ['SCHOOL', 'ZONE', 'DISTRICT', 'STATE', 'NATIONAL', 'INTERNATIONAL'];
+export const ExtraCurricular = tenantModel('ExtraCurricular', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), activity: { type: String, required: true }, category: { type: String, enum: EXTRA_CATEGORIES, default: 'OTHER' }, level: { type: String, enum: EXTRA_LEVELS, default: 'SCHOOL' }, position: String, achievement: String, date: Date, remarks: String });

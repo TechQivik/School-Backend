@@ -4,6 +4,7 @@ import School from '../models/School.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { syncExpired, retireOtherActive } from '../utils/subscriptions.js';
+import { activeModuleKeys } from '../utils/moduleCatalog.js';
 
 const STATUSES = ['PENDING', 'ACTIVE', 'SUSPENDED', 'EXPIRED', 'CANCELLED'];
 const SUSPENDED_MSG = 'This school is suspended. Set the school back to Active on the Schools page first.';
@@ -43,9 +44,10 @@ export const assignSubscription = asyncHandler(async (req, res) => {
     else end.setFullYear(end.getFullYear() + 1);
   }
   if (!validDate(start) || !validDate(end) || end <= start) throw new HttpError(400, 'Subscription dates are invalid.');
+  const activeModules = new Set(await activeModuleKeys());
   const subscription = await Subscription.create({
     schoolId, planId, status: 'ACTIVE', startDate: start, endDate: end,
-    amount: plan.price, modules: plan.modules, maxStudents: plan.maxStudents, maxBranches: plan.maxBranches, createdBy: req.user._id,
+    amount: plan.price, modules: plan.modules.filter((key) => activeModules.has(key)), maxStudents: plan.maxStudents, maxBranches: plan.maxBranches, createdBy: req.user._id,
   });
   // Renewing / changing plan replaces the old one, so a later "Cancel" really switches the school off.
   const retired = await retireOtherActive(schoolId, subscription._id, 'RENEWED');
@@ -74,10 +76,18 @@ export const updateSubscription = asyncHandler(async (req, res) => {
   if (planId && String(planId) !== String(sub.planId)) {
     const plan = await SubscriptionPlan.findById(planId);
     if (!plan) throw new HttpError(404, 'Plan not found.');
-    Object.assign(sub, { planId: plan._id, modules: plan.modules, maxStudents: plan.maxStudents, maxBranches: plan.maxBranches });
+    const activeModules = new Set(await activeModuleKeys());
+    Object.assign(sub, { planId: plan._id, modules: plan.modules.filter((key) => activeModules.has(key)), maxStudents: plan.maxStudents, maxBranches: plan.maxBranches });
     if (amount === undefined) sub.amount = plan.price;
   }
-  if (modules !== undefined) { if (!Array.isArray(modules)) throw new HttpError(400, 'modules must be an array.'); sub.modules = modules; }
+  if (modules !== undefined) {
+    if (!Array.isArray(modules)) throw new HttpError(400, 'modules must be an array.');
+    const active = new Set(await activeModuleKeys());
+    const allowed = new Set([...active, ...sub.modules]);
+    const nextModules = [...new Set(modules)];
+    if (nextModules.some((key) => typeof key !== 'string' || !allowed.has(key))) throw new HttpError(400, 'Modules must contain only active module keys.');
+    sub.modules = nextModules;
+  }
   if (maxStudents !== undefined) sub.maxStudents = Math.max(1, Number(maxStudents) || 1);
   if (maxBranches !== undefined) sub.maxBranches = Math.max(1, Number(maxBranches) || 1);
   await sub.save();

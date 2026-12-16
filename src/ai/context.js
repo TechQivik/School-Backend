@@ -2,6 +2,7 @@
 // Data minimisation (plan section 6.8): first name only, no ids, phone numbers, addresses or other
 // students. Every query is limited to the signed-in family's own child.
 import { ClassRoom, Subject } from '../models/academic.models.js';
+import { sessionsOf, statusOf } from '../utils/attendance.js';
 import { Attendance, Event, Exam, FeeInvoice, Homework, Notification, Period } from '../models/ops.models.js';
 import HttpError from '../utils/httpError.js';
 import { familyFilter, loadFamily } from '../utils/family.js';
@@ -63,16 +64,19 @@ export async function childContext(req, child) {
   }
   if (has(req, 'STUDENT_ATTENDANCE') && child.classId) {
     const days = await safe(() => Attendance.find({ schoolId, type: 'STUDENT', classId: child.classId, date: { $gte: since30 } }).select('date records').lean(), []);
-    const count = { PRESENT: 0, ABSENT: 0, LATE: 0, HALF_DAY: 0, LEAVE: 0 };
+    const count = { fullDayPresent: 0, fullDayAbsent: 0, partialDays: 0, forenoonPresent: 0, afternoonPresent: 0 };
     let todayStatus;
     for (const a of days) {
       const rec = (a.records || []).find((r) => String(r.personId) === String(child._id));
       if (!rec) continue;
-      count[rec.status] = (count[rec.status] || 0) + 1;
-      if (indiaToday(new Date(a.date)).day === day) todayStatus = rec.status;
+      const ss = sessionsOf(rec), st = statusOf(ss);
+      if (st === 'PRESENT') count.fullDayPresent++; else if (st === 'ABSENT') count.fullDayAbsent++; else count.partialDays++;
+      if (ss.fn) count.forenoonPresent++; if (ss.an) count.afternoonPresent++;
+      if (indiaToday(new Date(a.date)).day === day) todayStatus = st === 'PRESENT' ? 'present (forenoon and afternoon)' : st === 'ABSENT' ? 'absent (forenoon and afternoon)' : `present in the ${ss.fn ? 'forenoon' : 'afternoon'} only`;
     }
-    const marked = Object.values(count).reduce((a, b) => a + b, 0);
-    ctx.attendanceLast30Days = { daysMarked: marked, ...count, percent: marked ? Math.round(((count.PRESENT + count.LATE + count.HALF_DAY * 0.5) / marked) * 100) : undefined, today: todayStatus || 'not marked yet' };
+    const marked = count.fullDayPresent + count.fullDayAbsent + count.partialDays;
+    // percent counts both sessions of every marked day
+    ctx.attendanceLast30Days = { daysMarked: marked, ...count, percent: marked ? Math.round(((count.forenoonPresent + count.afternoonPresent) / (2 * marked)) * 100) : undefined, today: todayStatus || 'not marked yet' };
   }
   if (has(req, 'FEES')) {
     const fees = await safe(() => FeeInvoice.find({ schoolId, studentId: child._id, status: { $ne: 'PAID' } }).sort({ dueDate: 1 }).limit(6).lean(), []);

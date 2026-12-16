@@ -232,6 +232,114 @@ r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:
   const st=r.d.people;
   r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STAFF',date:d,branchId:branch._id,records:st.map(p=>({personId:p.personId,status:'PRESENT'}))}}); ok(r.s===200,'mark staff attendance');
   r=await AD(`/school/attendance?type=STAFF&date=${d}&branchId=${branch._id}`); ok(r.d.marked&&r.d.people.every(p=>p.status==='PRESENT'),'staff statuses saved'); }
+// ====================== forenoon / afternoon attendance, group master, payroll LOP, certificates ... ======================
+{ const q='?schoolId='+school._id;
+  const cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id));
+  await SA('/subscriptions/'+cur._id,{method:'PATCH',body:{modules:[...new Set([...cur.modules,'PAYROLL','EXTRA_CURRICULAR','INVENTORY','TRANSPORT','CERTIFICATES','MEETINGS','NOTIFICATIONS','MULTI_BRANCH','EXAMS','FEES','LEAVE','STUDENT_ATTENDANCE','STAFF_ATTENDANCE','TEACHERS','ADMISSIONS'])],maxBranches:5}});
+
+  // -- attendance: forenoon + afternoon
+  r=await AD(`/school/attendance?type=STUDENT&date=2026-12-03&classId=${cls._id}`); const ppl=r.d.people;
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-03',classId:cls._id,branchId:branch._id,records:ppl.map((p,i)=>i===0?{personId:p.personId,forenoon:'PRESENT',afternoon:'ABSENT'}:i===1?{personId:p.personId,forenoon:'ABSENT',afternoon:'ABSENT'}:{personId:p.personId,status:'PRESENT'})}}); ok(r.s===200,'mark with forenoon / afternoon',r.j);
+  r=await AD(`/school/attendance?type=STUDENT&date=2026-12-03&classId=${cls._id}`); const sh=r.d.people;
+  ok(sh[0].forenoon==='PRESENT'&&sh[0].afternoon==='ABSENT'&&sh[0].status==='PARTIAL'&&(sh.length<2||(sh[1].status==='ABSENT'&&sh[1].forenoon==='ABSENT'))&&(sh.length<3||sh[2].status==='PRESENT'),'sheet returns forenoon / afternoon + derived status',sh);
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-03',classId:cls._id,branchId:branch._id,records:[{personId:ppl[0].personId,status:'LATE'}]}}); ok(r.s===400,'LATE is no longer accepted');
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-03',classId:cls._id,branchId:branch._id,records:[{personId:ppl[0].personId,status:'HALF_DAY'}]}}); ok(r.s===400,'HALF_DAY is no longer accepted');
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-03',classId:cls._id,branchId:branch._id,records:[{personId:ppl[0].personId,forenoon:'PRESENT'}]}}); ok(r.s===400,'both sessions are needed');
+  r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-03',classId:cls._id,branchId:branch._id,records:ppl.map((p,i)=>i===0?{personId:p.personId,forenoon:'PRESENT',afternoon:'ABSENT'}:{personId:p.personId,status:'PRESENT'})}});
+  r=await AD(`/school/attendance/summary?type=STUDENT&from=2026-12-03&to=2026-12-03&classId=${cls._id}`); const sm=r.d.summary[String(ppl[0].personId)]; ok(sm&&sm.PARTIAL===1&&sm.FORENOON_PRESENT===1&&sm.AFTERNOON_PRESENT===0&&sm.percentage===50,'summary: partial day = 50% of the sessions',sm);
+
+  // -- group master
+  r=await AD('/school/groups'); ok(r.s===200&&['Bio-Maths','Computer Science','Pure Science','Accounts','History'].every(n=>r.d.items.some(g=>g.name===n)),'group master has the default groups',r.d?.items?.map(g=>g.name));
+  r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'11',section:'a',board:'STATE',academicYearId:ay._id,group:'Bio-Maths'}}); ok(r.s===201&&r.d.item.group==='Bio-Maths','11th class can have a group',r.j); const c11=r.d.item;
+  r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'Grade 5',section:'z',board:'STATE',academicYearId:ay._id,group:'Bio-Maths'}}); ok(r.s===400&&/11th and 12th/.test(r.j.message),'group is refused below 11th',r.j);
+  r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'12',section:'a',board:'STATE',academicYearId:ay._id,group:'Made Up'}}); ok(r.s===400,'group must come from the master');
+  r=await AD('/school/groups',{method:'POST',body:{name:'robotics'}}); ok(r.s===201&&r.d.item.name==='Robotics','add a group (capitalised)'); const rob=r.d.item;
+  r=await AD('/school/groups',{method:'POST',body:{name:'ROBOTICS'}}); ok(r.s===409,'duplicate group rejected');
+  r=await AD('/school/groups/'+rob._id,{method:'PATCH',body:{name:'Robotics & AI'}}); ok(r.s===200,'rename group');
+  r=await AD('/school/groups'); const bio=r.d.items.find(g=>g.name==='Bio-Maths');
+  r=await AD('/school/groups/'+bio._id,{method:'DELETE'}); ok(r.s===409,'group in use cannot be deleted');
+  r=await AD('/school/groups/'+rob._id,{method:'DELETE'}); ok(r.s===200,'unused group deleted');
+  r=await AD('/school/admissions',{method:'POST',body:{branchId:branch._id,applicantName:'senior kid',appliedClass:'11',appliedGroup:'History'}}); ok(r.s===201&&r.d.item.appliedGroup==='History','admission for 11th with group');
+  r=await AD('/school/admissions',{method:'POST',body:{branchId:branch._id,applicantName:'junior kid',appliedClass:'3',appliedGroup:'History'}}); ok(r.s===400,'admission: group only for 11th / 12th');
+  r=await AD('/school/exams',{method:'POST',body:{branchId:branch._id,name:'bad exam',classId:cls._id,schedule:[{subjectId:undefined,maxMarks:50,passMarks:80}]}}); ok(r.s===400&&/Min/.test(r.j.message),'exam: min marks cannot exceed max marks',r.j);
+
+  // -- students that left (TC issued / alumni) are not offered for leave / invoices
+  r=await AD('/school/students',{method:'POST',body:{branchId:branch._id,admissionNo:'TCX1',name:'left student',classId:cls._id,status:'TC_ISSUED'}}); const tcs=r.d.item;
+  r=await AD('/school/students?status=ACTIVE&limit=100'); ok(r.d.items.every(x=>x.status==='ACTIVE')&&!r.d.items.some(x=>x._id===tcs._id),'student list can be limited to ACTIVE students');
+  r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STUDENT',applicantId:tcs._id,fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===400&&/no longer active/.test(r.j.message),'leave: TC issued student refused');
+  r=await AD('/school/fee-invoices',{method:'POST',body:{branchId:branch._id,studentId:tcs._id,title:'x',amount:100}}); ok(r.s===400,'invoice: TC issued student refused');
+
+  // -- invoices are class based
+  r=await AD('/school/fee-invoices',{method:'POST',body:{branchId:branch._id,studentId:stu._id,title:'lab fee',amount:300}}); ok(r.s===201&&String(r.d.item.classId)===String(stu.classId)&&r.d.item.title==='Lab Fee','manual invoice stores the class',r.j);
+  r=await AD(`/school/fee-invoices?classId=${stu.classId}&limit=100`); ok(r.d.items.length>=1&&r.d.items.every(x=>String(x.classId)===String(stu.classId)),'invoice list filters by class',r.d?.items?.length);
+
+  // -- transport invoices land in the fee invoice list
+  r=await AD('/school/transport-routes',{method:'POST',body:{branchId:branch._id,name:'route a',monthlyFee:1200}}); const rt=r.d.item;
+  r=await AD('/school/transport-routes/'+rt._id+'/invoices',{method:'POST',body:{month:'2026-12'}}); ok(r.s===400&&/assigned/.test(r.j.message),'transport invoices need students on the route');
+  await AD('/school/students/'+stu._id,{method:'PATCH',body:{transportRouteId:rt._id}});
+  r=await AD('/school/transport-routes/'+rt._id+'/invoices',{method:'POST',body:{month:'2026-12'}}); ok(r.s===200&&r.d.created===1&&/Fee invoices/.test(r.j.message),'transport invoices generated',r.j);
+  r=await AD('/school/transport-routes/'+rt._id+'/invoices',{method:'POST',body:{month:'2026-12'}}); ok(r.d.created===0,'transport invoices are not duplicated');
+  r=await AD('/school/fee-invoices?category=TRANSPORT&limit=100'); ok(r.d.items.length===1&&r.d.items[0].amount===1200&&/Transport fee - Route A/.test(r.d.items[0].title),'transport invoice is in the fee invoice list',r.d?.items);
+
+  // -- payroll: LOP from forenoon / afternoon, paid months are locked
+  r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'PAY1',name:'pay teacher',basicSalary:30000}}); const pt=r.d.item;
+  const mk=(d,f,a)=>AD('/school/attendance/mark',{method:'POST',body:{type:'STAFF',date:d,branchId:branch._id,records:[{personId:pt._id,forenoon:f,afternoon:a}]}});
+  await mk('2026-11-03','ABSENT','PRESENT'); await mk('2026-11-04','ABSENT','ABSENT'); await mk('2026-11-05','PRESENT','PRESENT');
+  r=await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); ok(r.s===200,'run payroll',r.j);
+  r=await AD('/school/payroll?q=PAY1&limit=100'); let pr=r.d.items.find(x=>String(x.teacherId)===String(pt._id));
+  ok(pr&&pr.lopDays===1.5&&pr.net===28500&&pr.teacherName==='Pay Teacher'&&pr.staffId==='PAY1'&&pr.monthDays===30,'LOP = half a day per absent session (1.5 days -> Rs 28,500)',pr);
+  r=await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); r=await AD('/school/payroll?q=PAY1&limit=100'); ok(r.d.items.filter(x=>String(x.teacherId)===String(pt._id)).length===1,'running payroll twice does not duplicate');
+  r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:pt._id,fromDate:'2026-11-04',toDate:'2026-11-04',reason:'sick'}}); await AD('/school/leaves/'+r.d.item._id+'/decision',{method:'PATCH',body:{status:'APPROVED'}});
+  await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); r=await AD('/school/payroll?q=PAY1&limit=100'); pr=r.d.items.find(x=>String(x.teacherId)===String(pt._id));
+  ok(pr.lopDays===0.5&&pr.net===29500,'approved leave is not loss of pay (0.5 day -> Rs 29,500)',pr);
+  r=await AD('/school/payroll/'+pr._id,{method:'PATCH',body:{allowances:500,deductions:200}}); ok(r.d.item.net===29800,'net follows allowances / deductions',r.d?.item);
+  r=await AD('/school/payroll/'+pr._id,{method:'PATCH',body:{status:'PAID'}}); ok(r.s===200,'mark paid');
+  r=await AD('/school/payroll/'+pr._id,{method:'PATCH',body:{allowances:900}}); ok(r.s===409,'a paid payroll is locked');
+  r=await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); ok(r.s===200&&/already paid/.test(r.j.message),'re-running skips paid payroll',r.j);
+
+  // -- inventory low stock
+  r=await AD('/school/inventory',{method:'POST',body:{branchId:branch._id,name:'markers',quantity:2,minStock:10,unit:'box'}});
+  await AD('/school/inventory',{method:'POST',body:{branchId:branch._id,name:'files',quantity:50,minStock:10}});
+  r=await AD('/school/inventory/low-stock'); ok(r.s===200&&r.d.count>=1&&r.d.items.some(i=>i.name==='Markers'&&i.shortBy===8)&&!r.d.items.some(i=>i.name==='Files'),'low stock list',r.d);
+
+  // -- notifications with From / To date, meetings that notify
+  const NT=client('nt'); r=await SA('/admin/schools/'+school._id+'/teacher-access/logins',{method:'POST',body:{name:'notify teacher',email:'nt.t@test.app',password:'NotifyTeach#12'}}); await NT('/auth/school/login',{method:'POST',body:{email:'nt.t@test.app',password:'NotifyTeach#12'}});
+  const day=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+  r=await AD('/school/notifications',{method:'POST',body:{branchId:branch._id,title:'future notice',audience:'ALL',fromDate:day(3),toDate:day(5)}}); ok(r.s===201,'notification with dates');
+  r=await AD('/school/notifications',{method:'POST',body:{branchId:branch._id,title:'bad dates',audience:'ALL',fromDate:day(5),toDate:day(3)}}); ok(r.s===400,'To date before From date refused');
+  r=await AD('/school/notifications',{method:'POST',body:{branchId:branch._id,title:'running notice',audience:'ALL',fromDate:day(-1),toDate:day(2)}});
+  r=await AD('/school/notifications',{method:'POST',body:{branchId:branch._id,title:'old notice',audience:'ALL',fromDate:day(-9),toDate:day(-5)}});
+  r=await AD('/school/notifications?limit=100'); ok(['Future Notice','Running Notice','Old Notice'].every(t=>r.d.items.some(n=>n.title===t)),'school admin sees every notification');
+  r=await NT('/school/notifications?limit=100'); const tt=r.d.items.map(n=>n.title); ok(tt.includes('Running Notice')&&!tt.includes('Future Notice')&&!tt.includes('Old Notice'),'teacher only sees notifications inside their dates',tt);
+  r=await AD('/school/meetings',{method:'POST',body:{branchId:branch._id,title:'staff meet',scheduledAt:day(1)+'T10:30:00.000Z',link:'https://meet.test/x',audience:'TEACHERS'}}); ok(r.s===201&&r.d.item.notificationId,'meeting creates a notification',r.j); const mt=r.d.item;
+  r=await NT('/school/notifications?limit=100'); ok(r.d.items.some(n=>n.title==='Meeting: Staff Meet'&&/meet\.test/.test(n.body)),'teachers are notified about the meeting');
+  r=await AD('/school/meetings',{method:'POST',body:{branchId:branch._id,title:'bad aud',scheduledAt:day(1)+'T10:00:00Z',audience:'EVERYONE'}}); ok(r.s===400,'meeting audience must be Parents / Teachers / Students / All');
+  r=await AD('/school/meetings',{method:'POST',body:{branchId:branch._id,title:'no time'}}); ok(r.s===400,'meeting needs date and time');
+  r=await AD('/school/meetings/'+mt._id,{method:'PATCH',body:{title:'staff meet 2'}}); r=await NT('/school/notifications?limit=100'); ok(r.d.items.some(n=>n.title==='Meeting: Staff Meet 2'),'editing a meeting updates its notification');
+
+  // -- extra curricular
+  r=await AD('/school/extra-curricular',{method:'POST',body:{branchId:branch._id,studentId:stu._id,activity:'kabaddi',category:'SPORTS',level:'DISTRICT',position:'winner',date:'2026-11-20'}}); ok(r.s===201&&r.d.item.activity==='Kabaddi'&&String(r.d.item.classId)===String(stu.classId),'extra curricular record per student',r.j);
+  r=await AD('/school/extra-curricular?studentId='+stu._id); ok(r.d.items.length===1,'filter by student');
+  r=await AD('/school/extra-curricular',{method:'POST',body:{branchId:branch._id,studentId:stu._id,activity:'x',category:'NOPE'}}); ok(r.s>=400,'invalid category refused');
+
+  // -- certificates: single, bulk, view / download
+  const raw=async(who,path)=>{ const x=await fetch(B+path,{headers:{cookie:jar[who]}}); return {s:x.status,cd:x.headers.get('content-disposition'),buf:Buffer.from(await x.arrayBuffer())}; };
+  r=await AD('/school/certificates',{method:'POST',body:{branchId:branch._id,studentId:stu._id,type:'BONAFIDE',remark:'bank loan'}}); ok(r.s===201&&/^BON-\d{4}-0001$/.test(r.d.item.serialNo),'serial number is generated',r.d?.item); const cert=r.d.item;
+  let pdf=await raw('ad','/school/certificates/'+cert._id+'/pdf'); ok(pdf.s===200&&pdf.buf.slice(0,5).toString()==='%PDF-'&&/attachment/.test(pdf.cd)&&pdf.buf.toString('latin1').includes('BONAFIDE CERTIFICATE'),'certificate PDF downloads');
+  pdf=await raw('ad','/school/certificates/'+cert._id+'/pdf?inline=1'); ok(/inline/.test(pdf.cd),'certificate PDF can be viewed inline');
+  r=await AD('/school/certificates/bulk',{method:'POST',body:{classId:cls._id,type:'BONAFIDE'}}); ok(r.s===201&&r.d.created>=1&&r.d.existing>=1&&/already had one/.test(r.j.message),'bulk generate skips students who already have it',r.j);
+  r=await AD('/school/certificates/bulk',{method:'POST',body:{classId:cls._id,type:'BONAFIDE'}}); ok(r.d.created===0,'bulk generate is safe to repeat');
+  r=await AD('/school/certificates/bulk',{method:'POST',body:{classId:cls._id,type:'NOPE'}}); ok(r.s===400,'bulk: certificate type is required');
+  pdf=await raw('ad',`/school/certificates/bulk-pdf?classId=${cls._id}&type=BONAFIDE`); const pages=(pdf.buf.toString('latin1').match(/\/Type \/Page /g)||[]).length; ok(pdf.s===200&&pages>=2,'bulk PDF has one page per student',pages);
+  pdf=await raw('ad',`/school/certificates/bulk-pdf?classId=${cls._id}&type=TC`); ok(pdf.s===404,'bulk PDF: nothing generated yet -> clear 404');
+
+  // -- sub-branches
+  r=await AD('/school/branches',{method:'POST',body:{name:'north campus',code:'NC1',city:'Madurai',phone:'9000000000',incharge:'Mr Raj'}}); ok(r.s===201&&r.d.branch.parentBranchId&&r.d.branch.incharge==='Mr Raj','sub-branch is created under the main branch',r.j); const sub=r.d.branch;
+  r=await AD('/branches'); const main=r.d.items.find(b=>b.isMain); ok(String(sub.parentBranchId)===String(main._id)&&r.d.items.find(b=>b._id===sub._id).parentBranchId,'branch list carries parentBranchId');
+  r=await AD('/school/branches',{method:'POST',body:{name:'grand child',code:'NC2',parentBranchId:sub._id}}); ok(r.s===400,'a sub-branch cannot have sub-branches');
+  r=await AD('/branches/'+main._id,{method:'DELETE'}); ok(r.s===400,'main branch cannot be deleted');
+  r=await AD('/branches/'+sub._id,{method:'DELETE'}); ok(r.s===200,'sub-branch can be deleted');
+}
 // ---- delete school (cascade)
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'nope'}}); ok(r.s===400,'delete needs school code');
 r=await SA('/schools/'+school._id,{method:'DELETE',body:{confirmCode:'gv1'}}); ok(r.s===200&&r.d.removed.Student>=2&&r.d.removed.User>=2,'cascade delete',r.d?.removed);

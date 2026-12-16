@@ -3,30 +3,36 @@ import mongoose from 'mongoose';
 import { normalizeTime } from '../utils/normalize.js';
 import { authenticate, authorize } from '../middleware/auth.middleware.js';
 import { loadTenant, requireModule } from '../middleware/tenant.middleware.js';
-import { crudRouter } from '../utils/crud.js';
+import { crudRouter, readFilter } from '../utils/crud.js';
 import * as A from '../models/academic.models.js';
 import * as O from '../models/ops.models.js';
 import * as C from '../modules/operations.controller.js';
 import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
-import * as G from '../games/games.controller.js';
-import * as E from '../modules/exams.controller.js';
-import * as RC from '../modules/reportcard.controller.js';
-import * as QB from '../modules/questionbank.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
 import * as TA from '../controllers/teacherAccess.controller.js';
+import * as G from '../controllers/groups.controller.js';
+import * as CE from '../controllers/certificate.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
+import Module from '../models/Module.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
 
 // Which modules this school's plan unlocks (used by the sidebar)
-router.get('/tenant', async (req, res, next) => { try { res.json({ success: true, data: { modules: [...req.tenant.modules], endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } }); } catch (e) { next(e); } });
+router.get('/tenant', async (req, res, next) => { try {
+  const modules = [...req.tenant.modules];
+  const rows = await Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean();
+  const moduleLabels = Object.fromEntries(rows.map(({ key, name }) => [key, name]));
+  const moduleScreens = Object.fromEntries(rows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
+  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
+} catch (e) { next(e); } });
 
 // Users & roles
 router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
@@ -47,8 +53,6 @@ registerDefaults('ONLINE_ADMISSION', { readRoles: SCH, createRoles: SCH, editRol
 registerDefaults('REPORTS', { readRoles: SCH, createRoles: [], editRoles: [] });
 registerDefaults('WEBSITE', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
 registerDefaults('MULTI_BRANCH', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
-registerDefaults('MARKS', { readRoles: STAFF, createRoles: STAFF, editRoles: STAFF });
-registerDefaults('QUESTION_PAPERS', { readRoles: STAFF, createRoles: STAFF, editRoles: STAFF, deleteRoles: STAFF });
 registerDefaults('AI_ASSISTANT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: [] });
 
 router.get('/dashboard', authorize(...ADMIN, 'TEACHER'), RP.schoolDashboard);
@@ -74,36 +78,9 @@ router.get('/attendance/summary', authorize(...T), (req, res, next) => requireMo
 router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
-// Exams: marks entry, results, report cards (teachers need Exams "edit" to enter marks)
-const ex = (action, roles, key = 'EXAMS') => [authorize(...roles), requireModule('EXAMS'), gate(action, roles, key)];
-const mk = (action) => ex(action, T, 'MARKS'), qp = (action) => ex(action, T, 'QUESTION_PAPERS');
-router.post('/marks', ...mk('edit'), E.enterMarks);
-router.get('/exams/:id/marks-sheet', ...mk('view'), E.marksSheet);
-router.get('/exams/:id/results', ...ex('view', ALL), E.examResults);
-router.get('/my-results', ...ex('view', ['PARENT', 'STUDENT']), E.myResults);
-router.post('/exams/:id/publish', ...ex('edit', ADMIN), E.publishExam);
-router.post('/exams/:id/unpublish', ...ex('edit', ADMIN), E.unpublishExam);
-router.get('/exams/:id/remarks', ...mk('view'), E.getRemarks);
-router.put('/exams/:id/remarks', ...mk('edit'), E.saveRemarks);
-router.post('/exams/:id/remarks/ai', ...mk('edit'), requireModule('AI_ASSISTANT'), E.aiRemarks);
-router.get('/exams/:id/report-card/:studentId', ...ex('view', ALL), E.reportCard);
-router.get('/exams/:id/report-cards', ...ex('view', T), E.reportCard);
-// Report card design (logo, colours, layout) – AI suggests it from the logo the first time
-router.get('/report-card/design', ...ex('view', T), RC.getDesign);
-router.put('/report-card/design', ...ex('edit', ADMIN), RC.saveDesign);
-router.post('/report-card/design/suggest', ...ex('edit', ADMIN), RC.suggestDesign);
-router.post('/report-card/preview', ...ex('view', T), RC.previewDesign);
-// AI question papers from textbook chapters
-router.get('/question-bank/chapters', ...qp('view'), QB.listChapters);
-router.post('/question-bank/chapters', ...qp('create'), QB.addChapter);
-router.delete('/question-bank/chapters/:id', ...qp('delete'), QB.deleteChapter);
-router.post('/question-bank/generate', ...qp('create'), requireModule('AI_ASSISTANT'), QB.generateQuestions);
-router.get('/question-papers', ...qp('view'), QB.listPapers);
-router.post('/question-papers', ...qp('create'), QB.savePaper);
-router.get('/question-papers/:id', ...qp('view'), QB.getPaper);
-router.put('/question-papers/:id', ...qp('edit'), QB.savePaper);
-router.delete('/question-papers/:id', ...qp('delete'), QB.deletePaper);
-router.get('/question-papers/:id/pdf', ...qp('view'), QB.paperPdf);
+router.post('/marks', authorize(...T), requireModule('EXAMS'), C.enterMarks);
+router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), C.examResults);
+router.post('/exams/:id/publish', authorize(...ADMIN), requireModule('EXAMS'), C.publishExam);
 router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('FEES'), C.generateInvoices);
 router.get('/fee-invoices/:id/pdf', requireModule('FEES'), gate('view', ALL, 'FEES'), C.invoicePdf);
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
@@ -119,13 +96,6 @@ router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
 router.post('/ai/quiz', ...aiGate, AI.quiz);
 router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
-router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
-router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
-router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
-router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
-// Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
-router.post('/games/score', authorize(...ALL), G.saveScore);
-router.get('/games/leaderboard', authorize(...ALL), G.leaderboard);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
@@ -147,6 +117,7 @@ async function leaveBeforeCreate(req, data) {
   if (data.applicantType === 'STUDENT') {
     const st = await A.Student.findOne({ _id: data.applicantId, schoolId }).lean();
     if (!st) throw new HttpError(404, 'Student not found.');
+    if (st.status !== 'ACTIVE') throw new HttpError(400, 'This student is no longer active (TC issued / alumni), so leave cannot be applied.');
     if (req.user.role === 'TEACHER' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
     const cls = st.classId ? await A.ClassRoom.findOne({ _id: st.classId, schoolId }).select('academicYearId').lean() : null;
     Object.assign(data, { applicantName: st.name, classId: st.classId, academicYearId: cls?.academicYearId });
@@ -174,31 +145,159 @@ async function periodBeforeCreate(req, data) {
   return { data };
 }
 
+// ---- Class / admission group rule: a Group (Bio-Maths, Computer Science ...) exists only for 11th and 12th.
+const isSenior = (n) => /^(grade|class|std|standard)?(11|12|xi|xii)(th)?$/.test(String(n || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+async function checkGroup(req, className, group) {
+  if (!group) return;
+  if (!isSenior(className)) throw new HttpError(400, 'A group can be chosen only for 11th and 12th standard.');
+  if (!(await G.groupNames(req.user.schoolId)).includes(group)) throw new HttpError(400, 'Choose a group from the Group master.');
+}
+const classBeforeCreate = async (req, data) => { await checkGroup(req, data.name, data.group); if (!isSenior(data.name)) delete data.group; return { data }; };
+const classBeforeUpdate = async (req, patch, existing) => {
+  if ('name' in patch || 'group' in patch) {
+    const name = patch.name ?? existing.name, group = 'group' in patch ? patch.group : existing.group;
+    await checkGroup(req, name, group); if (!isSenior(name)) patch.group = '';
+  }
+  return patch;
+};
+const admissionBeforeCreate = async (req, data) => { await checkGroup(req, data.appliedClass, data.appliedGroup); if (!isSenior(data.appliedClass)) delete data.appliedGroup; return { data }; };
+const admissionBeforeUpdate = async (req, patch, existing) => {
+  if ('appliedClass' in patch || 'appliedGroup' in patch) {
+    const cl = patch.appliedClass ?? existing.appliedClass, g = 'appliedGroup' in patch ? patch.appliedGroup : existing.appliedGroup;
+    await checkGroup(req, cl, g); if (!isSenior(cl)) patch.appliedGroup = '';
+  }
+  return patch;
+};
+
+// ---- Exams: marks must make sense
+function checkSchedule(data) {
+  if (data.startDate && data.endDate && new Date(data.endDate) < new Date(data.startDate)) throw new HttpError(400, 'The exam end date cannot be before the start date.');
+  for (const row of data.schedule || []) {
+    if (row.maxMarks === undefined && row.passMarks === undefined) continue;
+    if (!(Number(row.maxMarks) > 0)) throw new HttpError(400, 'Max marks must be greater than zero for every subject row.');
+    if (row.passMarks !== undefined && row.passMarks !== '' && (!(Number(row.passMarks) >= 0) || Number(row.passMarks) > Number(row.maxMarks))) throw new HttpError(400, 'Min (pass) marks cannot be more than the max marks.');
+  }
+}
+const examBeforeCreate = async (req, data) => { checkSchedule(data); return { data }; };
+const examBeforeUpdate = async (req, patch, existing) => { checkSchedule({ ...existing, ...patch }); return patch; };
+
+// ---- Fee invoices: only active students (not TC issued / alumni); remember the class for class-wise lists
+async function invoiceBeforeCreate(req, data) {
+  if (!mongoose.isValidObjectId(data.studentId)) throw new HttpError(400, 'Choose a student.');
+  const st = await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId }).lean();
+  if (!st) throw new HttpError(404, 'Student not found.');
+  if (st.status !== 'ACTIVE') throw new HttpError(400, 'This student is no longer active (TC issued / alumni).');
+  if (req.user.role !== 'SCHOOL_ADMIN' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+  if (!(Number(data.amount) > 0)) throw new HttpError(400, 'Amount must be greater than zero.');
+  if (Number(data.discount) > Number(data.amount)) throw new HttpError(400, 'Discount cannot be more than the amount.');
+  delete data.category; data.classId = st.classId;
+  return { data, branchId: st.branchId };
+}
+// Older invoices were saved without a class: fill it in from the student the first time the list is opened.
+const backfillInvoiceClass = asyncHandler(async (req, res, next) => {
+  const schoolId = req.user.schoolId;
+  if (!(await O.FeeInvoice.exists({ schoolId, classId: null }))) return next();
+  const rows = await A.Student.aggregate([{ $match: { schoolId, classId: { $ne: null } } }, { $group: { _id: '$classId', ids: { $push: '$_id' } } }]);
+  for (const r of rows) await O.FeeInvoice.updateMany({ schoolId, classId: null, studentId: { $in: r.ids } }, { $set: { classId: r._id } });
+  return next();
+});
+
+// ---- Notifications: shown between From and To date (blank = always). The School Admin always sees everything.
+const todayStart = () => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+async function notificationBeforeCreate(req, data) {
+  if (data.audience === 'CLASS' && !data.classId) throw new HttpError(400, 'Choose the class for a class notification.');
+  if (data.audience !== 'CLASS') delete data.classId;
+  for (const k of ['fromDate', 'toDate']) if (data[k] === '' || data[k] === null) delete data[k];
+  if (data.fromDate && data.toDate && new Date(data.toDate) < new Date(data.fromDate)) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
+  return { data };
+}
+const notificationBeforeUpdate = async (req, patch, existing) => {
+  for (const k of ['fromDate', 'toDate']) if (patch[k] === '') patch[k] = null;
+  const m = { ...existing, ...patch };
+  if (m.fromDate && m.toDate && new Date(m.toDate) < new Date(m.fromDate)) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
+  return patch;
+};
+async function notificationReadExtra(req) {
+  if (req.user.role === 'SCHOOL_ADMIN') return null;
+  const now = new Date(), d0 = todayStart();
+  return { $and: [{ $or: [{ fromDate: null }, { fromDate: { $lte: now } }] }, { $or: [{ toDate: null }, { toDate: { $gte: d0 } }] }, ...(req.user.role === 'TEACHER' ? [{ audience: { $in: ['ALL', 'TEACHERS', 'CLASS'] } }] : [])] };
+}
+router.patch('/notifications/:id/read', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
+  const extra = await notificationReadExtra(req);
+  const filter = { $and: [{ _id: req.params.id }, await readFilter(req, 'notifications'), ...(extra ? [extra] : [])] };
+  const item = await O.Notification.findOneAndUpdate(filter, { $addToSet: { readBy: req.user._id } }, { new: true }).select('_id readBy').lean();
+  if (!item) throw new HttpError(404, 'Notification not found.');
+  res.json({ success: true, data: { item } });
+}));
+
+// ---- Meetings: date + time, and a notification to the chosen audience
+const whenText = (d) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
+async function meetingBeforeCreate(req, data) {
+  if (!data.title) throw new HttpError(400, 'Title is required.');
+  if (!data.scheduledAt || Number.isNaN(new Date(data.scheduledAt).getTime())) throw new HttpError(400, 'Choose the meeting date and time.');
+  if (!['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'].includes(data.audience || 'ALL')) throw new HttpError(400, 'Choose who should be notified: Parents, Teachers, Students or All.');
+  data.audience ||= 'ALL';
+  return { data };
+}
+async function meetingAfterCreate(req, doc) {
+  const n = await O.Notification.create({ schoolId: doc.schoolId, branchId: doc.branchId, title: `Meeting: ${doc.title}`, body: `${whenText(doc.scheduledAt)}${doc.link ? ` · ${doc.link}` : ''}`, audience: doc.audience, fromDate: todayStart(), toDate: doc.scheduledAt, source: 'MEETING', createdBy: req.user._id });
+  await O.Meeting.updateOne({ _id: doc._id }, { $set: { notificationId: n._id } });
+  doc.set('notificationId', n._id);
+}
+async function meetingBeforeUpdate(req, patch, existing) {
+  const m = { ...existing, ...patch };
+  if (!m.scheduledAt || Number.isNaN(new Date(m.scheduledAt).getTime())) throw new HttpError(400, 'Choose the meeting date and time.');
+  if (existing.notificationId) await O.Notification.updateOne({ _id: existing.notificationId }, { $set: { title: `Meeting: ${m.title}`, body: `${whenText(m.scheduledAt)}${m.link ? ` · ${m.link}` : ''}`, audience: m.audience || 'ALL', toDate: m.scheduledAt } });
+  return patch;
+}
+
+// ---- Extra curricular: remember the class of the student
+async function extraBeforeCreate(req, data) {
+  const st = mongoose.isValidObjectId(data.studentId) ? await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId }).lean() : null;
+  if (!st) throw new HttpError(404, 'Student not found.');
+  if (req.user.role !== 'SCHOOL_ADMIN' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+  data.classId = st.classId;
+  return { data, branchId: st.branchId };
+}
+
+// ---- Groups, low stock, transport invoices and certificate files (must come before the generic CRUD routers)
+router.get('/groups', authorize(...T), requireModule('STUDENTS'), gate('view', T, 'STUDENTS'), G.listGroups);
+router.post('/groups', authorize(...ADMIN), requireModule('STUDENTS'), gate('create', ADMIN, 'STUDENTS'), G.createGroup);
+router.patch('/groups/:id', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), G.updateGroup);
+router.delete('/groups/:id', authorize(...ADMIN), requireModule('STUDENTS'), gate('delete', ADMIN, 'STUDENTS'), G.deleteGroup);
+router.get('/inventory/low-stock', authorize(...T), requireModule('INVENTORY'), gate('view', T, 'INVENTORY'), C.lowStock);
+router.post('/transport-routes/:id/invoices', authorize(...ADMIN), requireModule('TRANSPORT'), gate('edit', ADMIN, 'TRANSPORT'), C.generateTransportInvoices);
+router.get('/fee-invoices', backfillInvoiceClass);
+router.post('/certificates/bulk', authorize(...ADMIN), requireModule('CERTIFICATES'), gate('create', ADMIN, 'CERTIFICATES'), CE.bulkGenerate);
+router.get('/certificates/bulk-pdf', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.bulkPdf);
+router.get('/certificates/:id/pdf', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.certificatePdf);
+
 // Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
 const f = (...x) => ['branchId', ...x];
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
-  ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity')],
+  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'userId'), { searchFields: ['name', 'phone'] }],
-  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'] }],
+  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'appliedGroup', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
-  ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL }],
+  ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
-  ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate'), { readRoles: ALL, searchFields: ['title'] }],
+  ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), { readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'monthlyFee'), { readRoles: ALL }],
-  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'status'), { readRoles: ADMIN, searchFields: ['month'] }], // salaries: School Admin only
+  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],
-  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'data'), { searchFields: ['serialNo'] }],
+  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
   ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId'), { readRoles: ALL, searchFields: ['title'] }],
-  ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'] }],
+  ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
+  ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'], beforeCreate: meetingBeforeCreate, afterCreate: meetingAfterCreate, beforeUpdate: meetingBeforeUpdate }],
+  ['extra-curricular', O.ExtraCurricular, 'EXTRA_CURRICULAR', f('studentId', 'activity', 'category', 'level', 'position', 'achievement', 'date', 'remarks'), { writeRoles: T, readRoles: ALL, searchFields: ['activity', 'achievement', 'position'], beforeCreate: extraBeforeCreate }],
 ];
 for (const [path, Model, moduleKey, fields, opts = {}] of defs) router.use(`/${path}`, crudRouter({ Model, moduleKey, path, fields, ...opts }));
 export default router;

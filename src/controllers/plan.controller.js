@@ -2,6 +2,18 @@ import Subscription from '../models/Subscription.js';
 import SubscriptionPlan from '../models/SubscriptionPlan.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { activeModuleKeys } from '../utils/moduleCatalog.js';
+
+async function validateModules(modules, allowedExisting = []) {
+  if (!Array.isArray(modules)) throw new HttpError(400, 'Modules must be an array.');
+  const available = new Set([...(await activeModuleKeys()), ...allowedExisting]);
+  const normalized = [...new Set(modules)];
+  if (normalized.some((key) => typeof key !== 'string' || !available.has(key))) {
+    throw new HttpError(400, 'Modules must contain only active module keys.');
+  }
+  return normalized;
+}
+
 export const listPlans = asyncHandler(async (_req, res) => {
   const [plans, counts] = await Promise.all([
     SubscriptionPlan.find().sort({ price: 1 }).lean(),
@@ -13,15 +25,19 @@ export const listPlans = asyncHandler(async (_req, res) => {
 export const createPlan = asyncHandler(async (req, res) => {
   const { name, code, price, billingCycle = 'YEARLY', description = '', maxStudents = 500, maxBranches = 1, modules = [] } = req.body || {};
   if (!name || !code || price === undefined) throw new HttpError(400, 'Plan name, code and price are required.');
-  if (!Array.isArray(modules)) throw new HttpError(400, 'Modules must be an array.');
-  const plan = await SubscriptionPlan.create({ name, code, price, billingCycle, description, maxStudents, maxBranches, modules });
+  const planModules = await validateModules(modules);
+  const plan = await SubscriptionPlan.create({ name, code, price, billingCycle, description, maxStudents, maxBranches, modules: planModules });
   res.status(201).json({ success: true, data: { plan } });
 });
 export const updatePlan = asyncHandler(async (req, res) => {
   const allowed = ['name','description','price','billingCycle','maxStudents','maxBranches','modules','isActive'];
   const update = Object.fromEntries(Object.entries(req.body || {}).filter(([key]) => allowed.includes(key)));
   if (!Object.keys(update).length) throw new HttpError(400, 'No valid plan fields supplied.');
-  const plan = await SubscriptionPlan.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
+  const current = await SubscriptionPlan.findById(req.params.id);
+  if (!current) throw new HttpError(404, 'Plan not found.');
+  if (update.modules !== undefined) update.modules = await validateModules(update.modules, current.modules);
+  Object.assign(current, update);
+  const plan = await current.save();
   if (!plan) throw new HttpError(404, 'Plan not found.');
   // Schools keep a copy of the plan's modules/limits made when they subscribed. With applyToSchools the copy is refreshed,
   // so the school's menus and the User roles screens follow the plan. (This replaces per-school "Module access" changes.)

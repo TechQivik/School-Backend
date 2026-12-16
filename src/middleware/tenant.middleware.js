@@ -4,7 +4,8 @@ import School from '../models/School.js';
 import HttpError from '../utils/httpError.js';
 import { getPlatformSettings } from '../controllers/settings.controller.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { expandModules } from '../config/modules.js';
+import { INCLUDED_WITH, expandModules } from '../config/modules.js';
+import { activeModuleKeys } from '../utils/moduleCatalog.js';
 
 // Blocks suspended schools / expired subscriptions, and loads entitled modules.
 export const loadTenant = asyncHandler(async (req, _res, next) => {
@@ -15,7 +16,10 @@ export const loadTenant = asyncHandler(async (req, _res, next) => {
   if (!school || school.status !== 'ACTIVE') throw new HttpError(403, 'School account is not active.');
   const sub = await Subscription.findOne({ schoolId: req.user.schoolId, status: 'ACTIVE', endDate: { $gte: new Date() } }).sort({ endDate: -1 }).lean();
   if (!sub) throw new HttpError(402, 'Subscription expired. Please renew to continue.');
-  req.tenant = { schoolId: req.user.schoolId, modules: expandModules(sub.modules), subscription: sub };
+  const active = new Set(await activeModuleKeys());
+  const expanded = expandModules((sub.modules || []).filter((key) => active.has(key)));
+  const includedChildren = new Set(Object.keys(INCLUDED_WITH));
+  req.tenant = { schoolId: req.user.schoolId, modules: new Set([...expanded].filter((key) => active.has(key) || includedChildren.has(key))), subscription: sub };
   next();
 });
 

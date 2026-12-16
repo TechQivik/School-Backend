@@ -1,10 +1,10 @@
 import { Student, Teacher, Admission, ClassRoom } from '../models/academic.models.js';
-import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll } from '../models/ops.models.js';
+import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll, InventoryItem, TransportRoute } from '../models/ops.models.js';
 import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import School from '../models/School.js';
 import { buildInvoicePdf } from '../utils/invoicePdf.js';
-import { validateRecord } from '../utils/validation.js';
+import { normalizeRecord, sessionsOf, statusOf } from '../utils/attendance.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
@@ -22,7 +22,7 @@ export const markAttendance = asyncHandler(async (req, res) => {
   if (type === 'STUDENT' && !classId) throw new HttpError(400, 'classId is required for student attendance.');
   const doc = await Attendance.findOneAndUpdate(
     { schoolId: req.user.schoolId, branchId, type, date: day(date), classId: classId || null },
-    { $set: { records, createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    { $set: { records: records.map(normalizeRecord), createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true });
   res.json({ success: true, data: { attendance: doc } });
 });
 // GET /school/attendance?type=STUDENT&date=2026-12-10&classId=...   (STAFF: &branchId=... for the school admin)
@@ -45,17 +45,20 @@ export const attendanceSheet = asyncHandler(async (req, res) => {
   }
   const doc = await Attendance.findOne({ schoolId, branchId, type, date: day(date), classId: type === 'STUDENT' ? classId : null }).lean();
   const saved = new Map((doc?.records || []).map((r) => [String(r.personId), r]));
-  res.json({ success: true, data: { date, type, classId: type === 'STUDENT' ? classId : null, branchId, marked: !!doc, people: people.map((p) => ({ ...p, status: saved.get(String(p.personId))?.status || null, remark: saved.get(String(p.personId))?.remark || '' })) } });
+  res.json({ success: true, data: { date, type, classId: type === 'STUDENT' ? classId : null, branchId, marked: !!doc, people: people.map((p) => { const rec = saved.get(String(p.personId)); const ss = rec ? sessionsOf(rec) : null; return { ...p, forenoon: ss ? (ss.fn ? 'PRESENT' : 'ABSENT') : null, afternoon: ss ? (ss.an ? 'PRESENT' : 'ABSENT') : null, status: ss ? statusOf(ss) : null, remark: rec?.remark || '' }; }) } });
 });
 export const attendanceSummary = asyncHandler(async (req, res) => {
   const { from, to, type = 'STUDENT' } = req.query;
   const match = { ...branchFilter(req), type, date: { $gte: day(from || '1970-01-01'), $lte: day(to || Date.now()) } };
   if (req.query.classId) { if (!mongoose.isValidObjectId(req.query.classId)) throw new HttpError(400, 'Invalid classId.'); match.classId = new mongoose.Types.ObjectId(req.query.classId); }
-  const rows = await Attendance.aggregate([{ $match: match }, { $unwind: '$records' },
-    { $group: { _id: { person: '$records.personId', status: '$records.status' }, n: { $sum: 1 } } }]);
-  const byPerson = {};
-  for (const r of rows) { const k = String(r._id.person); (byPerson[k] ||= { total: 0 })[r._id.status] = r.n; byPerson[k].total += r.n; }
-  for (const v of Object.values(byPerson)) v.percentage = +(((v.PRESENT || 0) + (v.LATE || 0) + 0.5 * (v.HALF_DAY || 0)) / v.total * 100).toFixed(1);
+  const docs = await Attendance.find(match).select('records').lean();
+  const byPerson = {};   // per person: whole days present / absent / partial, sessions present, and % of all sessions (2 per day)
+  for (const d of docs) for (const rec of d.records || []) {
+    const ss = sessionsOf(rec), st = statusOf(ss), k = String(rec.personId);
+    const v = (byPerson[k] ||= { PRESENT: 0, ABSENT: 0, PARTIAL: 0, FORENOON_PRESENT: 0, AFTERNOON_PRESENT: 0, total: 0 });
+    v[st]++; v.total++; if (ss.fn) v.FORENOON_PRESENT++; if (ss.an) v.AFTERNOON_PRESENT++;
+  }
+  for (const v of Object.values(byPerson)) v.percentage = +(((v.FORENOON_PRESENT + v.AFTERNOON_PRESENT) / (2 * v.total)) * 100).toFixed(1);
   res.json({ success: true, data: { summary: byPerson } });
 });
 
@@ -95,7 +98,6 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
-  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId, createdBy: req.user._id });
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
@@ -202,31 +204,94 @@ export const feeDues = asyncHandler(async (req, res) => {
 });
 
 // ---- Payroll: net = basic + allowances - deductions - LOP (from staff attendance)
+// Net pay = basic - (basic / days in month x LOP days) + allowances - deductions
+const daysInMonth = (month) => { const from = new Date(`${month}-01T00:00:00Z`), to = new Date(from); to.setUTCMonth(to.getUTCMonth() + 1); return Math.round((to - from) / 86400000); };
+export const payrollNet = ({ basic = 0, monthDays, month, lopDays = 0, allowances = 0, deductions = 0 }) => {
+  const days = monthDays || daysInMonth(month);
+  return Math.max(0, Math.round(basic - (basic / days) * lopDays + (allowances || 0) - (deductions || 0)));
+};
+
+// Loss of pay for a month, from STAFF attendance: every ABSENT session (forenoon / afternoon) is half a day.
+// Days covered by an APPROVED staff leave are excused. Days that were never marked are not counted.
 export const runPayroll = asyncHandler(async (req, res) => {
   const { month, branchId = req.user.branchId } = req.body || {}; // "2026-12"
-  if (!/^\d{4}-\d{2}$/.test(month || '')) throw new HttpError(400, 'month must be YYYY-MM.');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new HttpError(400, 'Choose a valid month.');
   const from = new Date(`${month}-01T00:00:00Z`), to = new Date(from); to.setUTCMonth(to.getUTCMonth() + 1);
-  const days = Math.round((to - from) / 86400000);
-  const teachers = await Teacher.find({ schoolId: req.user.schoolId, ...(branchId ? { branchId } : {}) }).lean();
-  const att = await Attendance.aggregate([{ $match: { schoolId: req.user.schoolId, type: 'STAFF', date: { $gte: from, $lt: to } } }, { $unwind: '$records' },
-    { $match: { 'records.status': 'ABSENT' } }, { $group: { _id: '$records.personId', lop: { $sum: 1 } } }]);
-  const lop = Object.fromEntries(att.map((a) => [String(a._id), a.lop]));
-  for (const t of teachers) {
-    const lopDays = lop[String(t._id)] || 0;
-    const net = Math.max(0, Math.round(t.basicSalary - (t.basicSalary / days) * lopDays));
-    await Payroll.updateOne({ schoolId: t.schoolId, teacherId: t._id, month, status: 'DRAFT' },
-      { $set: { basic: t.basicSalary, lopDays, net, branchId: t.branchId } }, { upsert: true });
+  const monthDays = daysInMonth(month), schoolId = req.user.schoolId, scope = branchId ? { branchId } : {};
+  const teachers = await Teacher.find({ schoolId, ...scope }).lean();
+  if (!teachers.length) throw new HttpError(400, 'There are no staff members to run payroll for.');
+  const sheets = await Attendance.find({ schoolId, type: 'STAFF', date: { $gte: from, $lt: to }, ...scope }).select('date records').lean();
+  const leaves = await Leave.find({ schoolId, applicantType: 'STAFF', status: 'APPROVED', fromDate: { $lt: to }, toDate: { $gte: from } }).select('applicantId fromDate toDate').lean();
+  const excused = new Map();   // teacherId -> Set('YYYY-MM-DD')
+  for (const l of leaves) {
+    const set = excused.get(String(l.applicantId)) || new Set(); excused.set(String(l.applicantId), set);
+    for (let d = new Date(Math.max(+new Date(l.fromDate), +from)); d < to && d <= new Date(l.toDate); d = new Date(+d + 86400000)) set.add(d.toISOString().slice(0, 10));
   }
-  res.json({ success: true, message: `Payroll drafted for ${teachers.length} staff.` });
+  let drafted = 0, skipped = 0;
+  for (const t of teachers) {
+    let lopSessions = 0;
+    for (const sheet of sheets) {
+      const rec = (sheet.records || []).find((r) => String(r.personId) === String(t._id));
+      if (!rec || excused.get(String(t._id))?.has(new Date(sheet.date).toISOString().slice(0, 10))) continue;
+      const ss = sessionsOf(rec); lopSessions += (ss.fn ? 0 : 1) + (ss.an ? 0 : 1);
+    }
+    const lopDays = lopSessions / 2;
+    const row = await Payroll.findOne({ schoolId, teacherId: t._id, month });
+    if (row?.status === 'PAID') { skipped++; continue; }   // never rewrite a paid month
+    const basic = t.basicSalary || 0;
+    const data = { teacherName: t.name, staffId: t.staffId, basic, lopDays, monthDays, branchId: t.branchId };
+    data.net = payrollNet({ ...data, month, allowances: row?.allowances, deductions: row?.deductions });
+    await Payroll.updateOne({ schoolId, teacherId: t._id, month }, { $set: data, $setOnInsert: { status: 'DRAFT', createdBy: req.user._id } }, { upsert: true });
+    drafted++;
+  }
+  res.json({ success: true, message: `Payroll drafted for ${drafted} staff${skipped ? `; ${skipped} already paid, left unchanged` : ''}.`, data: { drafted, skipped } });
+});
+
+// Keep net pay in step when allowances, deductions or LOP days are edited by hand.
+export async function payrollBeforeUpdate(req, patch, existing) {
+  if (existing.status === 'PAID' && Object.keys(patch).some((k) => k !== 'status')) throw new HttpError(409, 'This payroll is already PAID and cannot be changed.');
+  for (const k of ['allowances', 'deductions', 'lopDays']) if (patch[k] !== undefined && !(Number(patch[k]) >= 0)) throw new HttpError(400, `${k} must be zero or more.`);
+  const merged = { ...existing, ...patch };
+  if (patch.allowances !== undefined || patch.deductions !== undefined || patch.lopDays !== undefined) patch.net = payrollNet({ ...merged, allowances: Number(merged.allowances) || 0, deductions: Number(merged.deductions) || 0, lopDays: Number(merged.lopDays) || 0 });
+  return patch;
+}
+
+// POST /transport-routes/:id/invoices { month: "2026-12" } -> a fee invoice for every active student on the route.
+// They live in the normal Fee invoices list (category TRANSPORT), so they are paid and downloaded like any other invoice.
+export const generateTransportInvoices = asyncHandler(async (req, res) => {
+  const { month } = req.body || {};
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new HttpError(400, 'Choose the month to bill.');
+  const route = await TransportRoute.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
+  if (!route) throw new HttpError(404, 'Route not found.');
+  if (!(route.monthlyFee > 0)) throw new HttpError(400, 'Set a monthly fee on this route first.');
+  const students = await Student.find({ schoolId: req.user.schoolId, transportRouteId: route._id, status: 'ACTIVE' }).select('_id classId branchId').lean();
+  if (!students.length) throw new HttpError(400, 'No active students are assigned to this route. Choose the route on the student\'s record first.');
+  const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const title = `Transport fee - ${route.name} (${label})`, dueDate = new Date(`${month}-10T00:00:00Z`);
+  const r = await FeeInvoice.bulkWrite(students.map((st) => ({ updateOne: { filter: { studentId: st._id, routeId: route._id, title },
+    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: route.monthlyFee, dueDate, createdBy: req.user._id } }, upsert: true } })));
+  const created = r.upsertedCount || 0;
+  res.json({ success: true, message: created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`, data: { created, existing: students.length - created, students: students.length } });
+});
+
+// GET /inventory/low-stock — items at or below their minimum stock
+export const lowStock = asyncHandler(async (req, res) => {
+  const items = await InventoryItem.find({ ...branchFilter(req), $expr: { $lte: ['$quantity', '$minStock'] } }).select('name category quantity minStock unit').lean();
+  const rows = items.map((i) => ({ ...i, shortBy: Math.max(0, (i.minStock || 0) - (i.quantity || 0)) })).sort((a, b) => (a.quantity - a.minStock) - (b.quantity - b.minStock));
+  res.json({ success: true, data: { count: rows.length, items: rows } });
 });
 
 // ---- Multi-branch: enforce the plan's branch limit
 export const createBranchWithLimit = asyncHandler(async (req, res) => {
-  const { name, code, address = '', city = '' } = req.body || {};
+  const { name, code, address = '', city = '', phone = '', incharge = '', parentBranchId } = req.body || {};
   if (!name || !code) throw new HttpError(400, 'name and code are required.');
   const max = req.tenant.subscription.maxBranches ?? Infinity;
   if (!req.tenant.modules.has('MULTI_BRANCH') && (await Branch.countDocuments({ schoolId: req.user.schoolId })) >= 1) throw new HttpError(403, 'Multi-branch is not in your plan.');
   if ((await Branch.countDocuments({ schoolId: req.user.schoolId })) >= max) throw new HttpError(403, 'Branch limit reached for your plan.');
-  const branch = await Branch.create({ schoolId: req.user.schoolId, name, code, address, city });
+  // A new branch is a sub-branch of the school's main branch (or of the main branch you pick). No separate school account is needed.
+  const parent = parentBranchId ? await Branch.findOne({ _id: parentBranchId, schoolId: req.user.schoolId }) : await Branch.findOne({ schoolId: req.user.schoolId, isMain: true });
+  if (!parent) throw new HttpError(404, 'Main branch not found.');
+  if (parent.parentBranchId) throw new HttpError(400, 'A sub-branch can only be created under a main branch.');
+  const branch = await Branch.create({ schoolId: req.user.schoolId, name, code, address, city, phone, incharge, parentBranchId: parent._id });
   res.status(201).json({ success: true, data: { branch } });
 });

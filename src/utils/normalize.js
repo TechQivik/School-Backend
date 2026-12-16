@@ -1,7 +1,7 @@
 // Text clean-up applied to every record saved through the generic CRUD routes, so lists and dropdowns
 // always look tidy no matter how the user typed it ("grade 5" -> "Grade 5", section "b" -> "B").
-const WORD_KEYS = new Set(['name', 'applicantName', 'guardianName', 'driverName', 'title', 'category', 'occupation', 'qualification', 'appliedClass', 'term']);
-const FIRST_KEYS = new Set(['reason', 'description', 'notes', 'body', 'address']);
+const WORD_KEYS = new Set(['name', 'applicantName', 'guardianName', 'driverName', 'title', 'category', 'occupation', 'qualification', 'appliedClass', 'term', 'activity', 'position']);
+const FIRST_KEYS = new Set(['reason', 'description', 'notes', 'body', 'address', 'achievement', 'remarks', 'remark']);
 const UPPER_KEYS = new Set(['section']);
 
 // Capital letter at the start of every word. Other letters are left alone ("B.Sc", "McDonald" stay as typed).
