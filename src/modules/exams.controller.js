@@ -1,5 +1,6 @@
 // Examinations: marks sheet, marks entry, results (with names), parent results list, report card PDFs.
 import mongoose from 'mongoose';
+import { sessionsOf } from '../utils/attendance.js';
 import { AcademicYear, ClassRoom, Student, Subject } from '../models/academic.models.js';
 import { Attendance, Exam, Mark } from '../models/ops.models.js';
 import School from '../models/School.js';
@@ -227,7 +228,7 @@ async function attendanceFor(student, exam) {
     const to = exam.endDate ? new Date(new Date(exam.endDate).getTime() + 864e5) : new Date();
     const docs = await Attendance.find({ schoolId: exam.schoolId, type: 'STUDENT', classId: exam.classId, date: { $gte: from, $lt: to } }).select('records').lean();
     let present = 0, total = 0;
-    for (const d of docs) for (const r of d.records || []) if (String(r.personId) === String(student.studentId)) { total++; if (['PRESENT', 'LATE', 'HALF_DAY'].includes(r.status)) present++; }
+    for (const d of docs) for (const r of d.records || []) if (String(r.personId) === String(student.studentId)) { total++; const ss = sessionsOf(r); present += (ss.fn ? 0.5 : 0) + (ss.an ? 0.5 : 0); }   // forenoon + afternoon = 1 day
     return total ? { present, total } : null;
   } catch { return null; }
 }
