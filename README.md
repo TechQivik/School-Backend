@@ -52,7 +52,7 @@ All require a valid Super Admin session.
 - `POST /api/v1/branches`
 
 Module keys are immutable after creation. Inactive modules are hidden from role setup and cannot be granted by plans or school subscriptions; existing assignments remain stored so they take effect again if the module is reactivated.
-Active module screens appear as child navigation items for subscribed schools and are shown under their module in User Roles. Screen entries provide navigation placeholders; implementing functional screens still requires application code.
+Active module screens appear as child navigation items for subscribed schools and are shown under their module in User Roles. Super Admins can configure screen fields (text, number, date, textarea, select, checkbox, and radio) and reorder them. Configured fields render on the screen, but custom-screen record submission and storage are not enabled. Duplicate screen keys and names, and duplicate field names within a screen, are rejected.
 
 School notification read state can be updated with `PATCH /api/v1/school/notifications/:id/read`. The authenticated user can only mark a notice read if it is available to their school, branch and role.
 
