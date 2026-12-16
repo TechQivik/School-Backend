@@ -15,6 +15,9 @@
   // Workers AI (used by the AI assistant, homework helper, translation and learning games)
   "ai": { "binding": "AI" },
 
+  // Every 15 minutes: send phone notifications whose "From date" has come (src/worker.js → utils/push.js)
+  "triggers": { "crons": ["*/15 * * * *"] },
+
   // Non-secret settings. Secrets (MONGODB_URI, JWT_SECRET) are NOT stored here:
   // add them in Cloudflare dashboard -> school-backend -> Settings -> Variables and Secrets.
   "vars": {
