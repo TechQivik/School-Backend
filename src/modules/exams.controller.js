@@ -1,8 +1,8 @@
 // Examinations: marks sheet, marks entry, results (with names), parent results list, report card PDFs.
 import mongoose from 'mongoose';
 import { sessionsOf } from '../utils/attendance.js';
-import { AcademicYear, ClassRoom, Student, Subject } from '../models/academic.models.js';
-import { Attendance, Exam, Mark } from '../models/ops.models.js';
+import { AcademicYear, ClassRoom, Parent, Student, Subject } from '../models/academic.models.js';
+import { Attendance, Exam, Mark, Notification } from '../models/ops.models.js';
 import School from '../models/School.js';
 import ReportCardDesign from '../models/ReportCardDesign.js';
 import { ExamRemark, ReportCardAcknowledgement } from '../models/exam-extra.models.js';
@@ -218,6 +218,17 @@ export const publishExam = asyncHandler(async (req, res) => {
   }
   if (missing.length && req.body?.force !== true) throw new HttpError(409, `Marks are missing in: ${missing.join(', ')}. Enter them first, or publish anyway.`);
   const doc = await Exam.findOneAndUpdate({ _id: exam._id }, { published: true }, { new: true });
+  // Tell the families (notice board + phone notification). Only the first time it is published.
+  if (!exam.published) await quiet(async () => {
+    const students = await Student.find({ schoolId: exam.schoolId, classId: { $in: classIdsOf(exam) }, status: 'ACTIVE' }).select('parentIds userId').lean();
+    const parents = await Parent.find({ schoolId: exam.schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) } }).select('userId').lean();
+    const recipientUserIds = [...new Set([...parents.map((p) => p.userId), ...students.map((s) => s.userId)].filter(Boolean).map(String))];
+    if (recipientUserIds.length) await Notification.create({
+      schoolId: exam.schoolId, branchId: exam.branchId, title: `Results published: ${exam.name}`,
+      body: `${exam.name} results and the report card are now available in the app.`,
+      audience: 'TARGETED', recipientUserIds, source: 'RESULTS', createdBy: req.user._id,
+    });
+  }, null);
   res.json({ success: true, message: 'Results published. Parents can now see them.', data: { exam: doc } });
 });
 
