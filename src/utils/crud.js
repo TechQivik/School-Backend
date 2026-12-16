@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from './asyncHandler.js';
+import { validateRecord } from './validation.js';
 import HttpError from './httpError.js';
 import { requireModule, branchFilter } from '../middleware/tenant.middleware.js';
 import { gate, registerDefaults } from './permissions.js';
@@ -57,6 +58,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
       if (out.branchId) branchId = out.branchId;
     }
     if (!branchId) throw new HttpError(400, 'branchId is required.');
+    await validateRecord(path, Model, req, data, null, branchId); // duplicates, dates, phone numbers … (utils/validation.js)
     const doc = await Model.create({ ...data, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
     if (afterCreate) await afterCreate(req, doc);
     res.status(201).json({ success: true, data: { item: doc } });
@@ -69,14 +71,12 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
   }));
   r.patch('/:id', gate('edit', updateRoles || writeRoles, moduleKey), asyncHandler(async (req, res) => {
     let patch = pick(req.body);
-    let existing;
-    if (beforeUpdate || afterUpdate) {
-      existing = await Model.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
-      if (!existing) throw new HttpError(404, 'Not found.');
-    }
+    const existing = await Model.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
+    if (!existing) throw new HttpError(404, 'Not found.');
     if (beforeUpdate) {
       patch = await beforeUpdate(req, patch, existing);
     }
+    await validateRecord(path, Model, req, patch, existing); // same checks when editing
     const doc = await Model.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req) }, patch, { new: true, runValidators: true });
     if (!doc) throw new HttpError(404, 'Not found.');
     if (afterUpdate) await afterUpdate(req, doc, existing);
