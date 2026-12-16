@@ -63,7 +63,8 @@ export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { 
 export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS', 'TARGETED'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
   fromDate: Date, toDate: Date,      // shown / pushed to parents, teachers and students only between these dates (blank = always)
   recipientUserIds: [oid('User')],
-  source: String });                   // e.g. MEETING when it was created from a meeting
+  source: String,
+  pushedAt: Date });                   // source e.g. MEETING; pushedAt = when it was sent to phones (Firebase), empty = not sent yet
 export const ChatMessage = tenantModel('ChatMessage', { fromUserId: oid('User', { required: true }), toUserId: oid('User', { required: true }), text: { type: String, required: true } });
 export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'], default: 'ALL' }, notificationId: oid('Notification') });
 
