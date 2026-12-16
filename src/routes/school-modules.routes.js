@@ -2,7 +2,7 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { normalizeTime } from '../utils/normalize.js';
 import { authenticate, authorize } from '../middleware/auth.middleware.js';
-import { loadTenant, requireModule } from '../middleware/tenant.middleware.js';
+import { branchFilter, loadTenant, requireModule } from '../middleware/tenant.middleware.js';
 import { crudRouter, readFilter } from '../utils/crud.js';
 import * as A from '../models/academic.models.js';
 import * as O from '../models/ops.models.js';
@@ -25,10 +25,122 @@ import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import Module from '../models/Module.js';
+import Branch from '../models/Branch.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+const CERTIFICATE_LIMIT = 4 * 1024 * 1024;
+const teacherFields = ['name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'];
+
+function decodeTeacherCertificate(input) {
+  const contentType = String(input?.contentType || '').toLowerCase();
+  const allowedTypes = new Set(['application/pdf', 'image/jpeg', 'image/png']);
+  if (!allowedTypes.has(contentType)) throw new HttpError(400, 'Certificate files must be PDF, JPG, or PNG.');
+  const encoded = String(input?.fileBase64 || '');
+  if (!encoded || encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new HttpError(400, 'The certificate file could not be read. Please choose it again.');
+  const content = Buffer.from(encoded, 'base64');
+  if (!content.length || content.length > CERTIFICATE_LIMIT) throw new HttpError(400, 'Each certificate must be no larger than 4 MB.');
+  const validSignature = contentType === 'application/pdf'
+    ? content.subarray(0, 5).toString() === '%PDF-'
+    : contentType === 'image/jpeg'
+      ? content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff
+      : content.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (!validSignature) throw new HttpError(400, 'The file contents do not match the selected certificate type.');
+  const fileName = String(input.fileName || 'certificate').replace(/[\\/\r\n"]/g, '_').slice(0, 150);
+  const name = String(input.name || '').trim().slice(0, 120);
+  if (!name) throw new HttpError(400, 'Enter a certificate name.');
+  const year = input.year === '' || input.year == null ? undefined : Number(input.year);
+  if (year !== undefined && (!Number.isInteger(year) || year < 1900 || year > 2100)) throw new HttpError(400, 'Enter a valid certificate year.');
+  return { name, institution: String(input.institution || '').trim().slice(0, 120), year, fileName, contentType, content };
+}
+
+async function addTeacherCertificate(teacher, input, createdBy) {
+  const certificate = await A.TeacherDocument.create({
+    schoolId: teacher.schoolId, branchId: teacher.branchId, teacherId: teacher._id,
+    createdBy, ...input,
+  });
+  const documentUrl = `/school/teachers/${teacher._id}/certificates/${certificate._id}/file`;
+  try {
+    const updated = await A.Teacher.findOneAndUpdate(
+      { _id: teacher._id, schoolId: teacher.schoolId, branchId: teacher.branchId },
+      { $push: { previousInstitutionCertificates: { certificateId: certificate._id, name: certificate.name, institution: certificate.institution, year: certificate.year, fileName: certificate.fileName, contentType: certificate.contentType, documentUrl } } },
+      { new: true },
+    );
+    if (!updated) throw new HttpError(404, 'Teacher not found while saving the certificate.');
+    return updated;
+  } catch (error) {
+    await certificate.deleteOne();
+    throw error;
+  }
+}
+
+router.post('/teachers/with-certificates', authorize(...ADMIN), requireModule('TEACHERS'), gate('create', ADMIN, 'TEACHERS'), asyncHandler(async (req, res) => {
+  const branchId = req.body?.branchId;
+  if (!mongoose.isValidObjectId(branchId) || !await Branch.exists({ _id: branchId, schoolId: req.user.schoolId })) throw new HttpError(400, 'Choose a valid school branch.');
+  const certificateInputs = req.body?.teacherCertificates || [];
+  if (!Array.isArray(certificateInputs) || certificateInputs.length > 10) throw new HttpError(400, 'Attach no more than 10 certificates at a time.');
+  const certificates = certificateInputs.map(decodeTeacherCertificate);
+  if (certificates.reduce((total, item) => total + item.content.length, 0) > CERTIFICATE_LIMIT) throw new HttpError(400, 'The total size of certificates for one teacher must not exceed 4 MB.');
+  const data = Object.fromEntries(teacherFields.filter((field) => req.body?.[field] !== undefined).map((field) => [field, req.body[field]]));
+  const teacher = await A.Teacher.create({ ...data, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
+  const certificateIds = [];
+  try {
+    let updated = teacher;
+    for (const certificate of certificates) {
+      updated = await addTeacherCertificate(updated, certificate, req.user._id);
+      certificateIds.push(updated.previousInstitutionCertificates[updated.previousInstitutionCertificates.length - 1]?.certificateId);
+    }
+    res.status(201).json({ success: true, message: 'Teacher and certificates saved.', data: { item: updated } });
+  } catch (error) {
+    await A.TeacherDocument.deleteMany({ _id: { $in: certificateIds.filter(Boolean) }, schoolId: req.user.schoolId });
+    await A.Teacher.deleteOne({ _id: teacher._id, schoolId: req.user.schoolId });
+    throw error;
+  }
+}));
+
+router.post('/teachers/:teacherId/certificates', authorize(...ADMIN), requireModule('TEACHERS'), gate('edit', ADMIN, 'TEACHERS'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.teacherId)) throw new HttpError(404, 'Teacher not found.');
+  const teacher = await A.Teacher.findOne({ _id: req.params.teacherId, schoolId: req.user.schoolId, ...branchFilter(req) });
+  if (!teacher) throw new HttpError(404, 'Teacher not found.');
+  const certificate = decodeTeacherCertificate(req.body);
+  const updated = await addTeacherCertificate(teacher, certificate, req.user._id);
+  res.status(201).json({ success: true, message: 'Certificate uploaded.', data: { teacher: updated } });
+}));
+
+router.get('/teachers/:teacherId/certificates/:certificateId/file', authorize(...T), requireModule('TEACHERS'), gate('view', T, 'TEACHERS'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.teacherId) || !mongoose.isValidObjectId(req.params.certificateId)) throw new HttpError(404, 'Certificate not found.');
+  const document = await A.TeacherDocument.findOne({
+    _id: req.params.certificateId, teacherId: req.params.teacherId, schoolId: req.user.schoolId, ...branchFilter(req),
+  }).select('fileName contentType content').lean();
+  if (!document) throw new HttpError(404, 'Certificate not found.');
+  res.setHeader('Content-Type', document.contentType);
+  res.setHeader('Content-Length', document.content.length);
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(document.fileName)}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.end(document.content);
+}));
+
+router.delete('/teachers/:teacherId/certificates/:certificateId', authorize(...ADMIN), requireModule('TEACHERS'), gate('edit', ADMIN, 'TEACHERS'), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.teacherId)) throw new HttpError(404, 'Teacher not found.');
+  const teacher = await A.Teacher.findOne({ _id: req.params.teacherId, schoolId: req.user.schoolId, ...branchFilter(req) });
+  if (!teacher) throw new HttpError(404, 'Teacher not found.');
+  if (mongoose.isValidObjectId(req.params.certificateId)) {
+    const document = await A.TeacherDocument.findOne({ _id: req.params.certificateId, teacherId: teacher._id, schoolId: req.user.schoolId, branchId: teacher.branchId });
+    if (!document) throw new HttpError(404, 'Certificate not found.');
+    teacher.previousInstitutionCertificates = teacher.previousInstitutionCertificates.filter((item) => String(item.certificateId) !== String(document._id));
+    await teacher.save();
+    await document.deleteOne();
+  } else {
+    const legacyIndex = /^legacy-(\d+)$/.exec(req.params.certificateId);
+    const legacy = legacyIndex && teacher.previousInstitutionCertificates[Number(legacyIndex[1])];
+    if (!legacy || legacy.certificateId) throw new HttpError(404, 'Certificate not found.');
+    teacher.previousInstitutionCertificates.splice(Number(legacyIndex[1]), 1);
+    await teacher.save();
+  }
+  res.json({ success: true, message: 'Certificate removed.', data: { teacher } });
+}));
 
 // Which modules this school's plan unlocks (used by the sidebar)
 router.get('/tenant', async (req, res, next) => { try {

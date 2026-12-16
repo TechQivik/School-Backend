@@ -39,11 +39,17 @@ export const Student = tenantModel('Student', {
 export const Teacher = tenantModel('Teacher', {
   name: { type: String, required: true }, staffId: { type: String, required: true },
   phone: String, email: String, qualification: String, joiningDate: Date,
-  experienceYears: { type: Number, min: 0 }, previousInstitutionCertificates: [{ name: String, institution: String, year: Number, documentUrl: String, _id: false }],
+  experienceYears: { type: Number, min: 0 }, previousInstitutionCertificates: [{ certificateId: oid('TeacherDocument'), name: String, institution: String, year: Number, fileName: String, contentType: String, documentUrl: String }],
   guardianName: String, guardianPhone: String, maritalStatus: { type: String, enum: ['MARRIED', 'UNMARRIED'] },
   employmentStatus: { type: String, enum: ['WORKING', 'NOTICE_PERIOD', 'RELIEVED'], default: 'WORKING' }, noticePeriodDays: { type: Number, min: 0 },
   basicSalary: { type: Number, default: 0 }, salaryAllowances: { type: Number, default: 0 }, salaryDeductions: { type: Number, default: 0 }, userId: oid('User'),
 }, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
+export const TeacherDocument = tenantModel('TeacherDocument', {
+  teacherId: oid('Teacher', { required: true }),
+  name: { type: String, required: true }, institution: String, year: Number,
+  fileName: { type: String, required: true }, contentType: { type: String, required: true },
+  content: { type: Buffer, required: true },
+});
 
 export const Parent = tenantModel('Parent', {
   name: { type: String, required: true }, phone: { type: String, required: true }, email: String,
