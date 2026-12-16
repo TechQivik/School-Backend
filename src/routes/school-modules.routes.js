@@ -20,6 +20,7 @@ import * as TA from '../controllers/teacherAccess.controller.js';
 import * as G from '../controllers/groups.controller.js';
 import * as CE from '../controllers/certificate.controller.js';
 import * as QB from '../modules/questionbank.controller.js';
+import * as GM from '../games/games.controller.js';
 import * as RCD from '../modules/reportcard.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
@@ -243,6 +244,13 @@ router.get('/ai/daily-summary', ...aiGate, AI.dailySummary);
 router.post('/ai/quiz', ...aiGate, AI.quiz);
 router.post('/ai/word-puzzle', ...aiGate, AI.wordPuzzle);
 router.get('/ai/usage', ...aiGate, AI.usage);
+router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
+router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
+router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
+router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
+// Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
+router.post('/games/score', authorize(...ALL), GM.saveScore);
+router.get('/games/leaderboard', authorize(...ALL), GM.leaderboard);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
