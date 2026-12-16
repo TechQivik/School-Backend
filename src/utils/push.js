@@ -22,8 +22,15 @@ export const pushConfigured = () => !!(cfg('FIREBASE_PROJECT_ID') && cfg('FIREBA
 let cached = null;
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 
+let signingIn = null;
 async function accessToken() {
   if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  // several notices at once share one sign-in
+  if (!signingIn) signingIn = signIn().finally(() => { signingIn = null; });
+  return signingIn;
+}
+
+async function signIn() {
   // The key may be pasted with "\n" written out (as in the JSON file) or with real line breaks.
   const pem = cfg('FIREBASE_PRIVATE_KEY').replace(/\\n/g, '\n').replace(/^["']|["']$/g, '');
   const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/\s+/g, '');
@@ -151,6 +158,9 @@ export async function deliverDueNotifications(filter = {}) {
       const users = (await recipientsOf(n)).map(String).filter((id) => id !== String(n.createdBy || ''));
       const r = await sendToUsers(users, { title: n.title, body: n.body || '', data: { url: screenFor(n), notificationId: n._id, source: n.source || 'NOTICE' } });
       pushed += r.sent;
+      // Nobody had a registered phone yet: try again later (e.g. right after a parent installs the app and allows
+      // notifications), as long as the notice is still recent. Sent to at least one phone = done.
+      if (!r.devices) await Notification.updateOne({ _id: n._id }, { $unset: { pushedAt: 1 } });
     } catch (e) { console.error('[push] notice', String(n._id), e.message); }
   }
   return { pushed, checked: due.length, configured: true };
