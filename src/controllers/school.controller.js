@@ -8,6 +8,8 @@ import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { syncSchoolSubscriptions } from '../utils/subscriptions.js';
 
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const listSchools = asyncHandler(async (req, res) => {
   const { search = '', status, page = 1, limit = 20 } = req.query;
   const filter = {};
@@ -77,11 +79,12 @@ export const createSchool = asyncHandler(async (req, res) => {
 export const getSchool = asyncHandler(async (req, res) => {
   const school = await School.findById(req.params.id).lean();
   if (!school) throw new HttpError(404, 'School not found.');
-  const [branches, subscription] = await Promise.all([
+  const [branches, subscription, admin] = await Promise.all([
     Branch.find({ schoolId: school._id }).lean(),
     Subscription.findOne({ schoolId: school._id }).sort({ createdAt: -1 }).populate('planId', 'name code price billingCycle modules').lean(),
+    User.findOne({ schoolId: school._id, role: 'SCHOOL_ADMIN' }).sort({ createdAt: 1 }).select('_id name email').lean(),
   ]);
-  res.json({ success: true, data: { school, branches, subscription } });
+  res.json({ success: true, data: { school, branches, subscription, admin } });
 });
 
 export const updateSchoolStatus = asyncHandler(async (req, res) => {
@@ -101,8 +104,32 @@ export const updateSchool = asyncHandler(async (req, res) => {
   const update = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (!Object.keys(update).length) throw new HttpError(400, 'No valid fields supplied.');
   if (update.name !== undefined && !String(update.name).trim()) throw new HttpError(400, 'School name is required.');
-  const school = await School.findByIdAndUpdate(req.params.id, update, { returnDocument: 'after', runValidators: true });
+  const school = await School.findById(req.params.id);
   if (!school) throw new HttpError(404, 'School not found.');
+  Object.assign(school, update);
+  await school.validate();
+  const { adminName, adminEmail, adminPassword } = req.body || {};
+  const hasAdminUpdate = adminName !== undefined || adminEmail !== undefined || adminPassword !== undefined;
+  if (hasAdminUpdate) {
+    const admin = await User.findOne({ schoolId: school._id, role: 'SCHOOL_ADMIN' }).sort({ createdAt: 1 });
+    if (!admin) throw new HttpError(404, 'This school does not have a School Admin login to update.');
+    if (adminName !== undefined) {
+      if (!String(adminName).trim()) throw new HttpError(400, 'School Admin name cannot be empty.');
+      admin.name = String(adminName).trim();
+    }
+    if (adminEmail !== undefined) {
+      const email = String(adminEmail).toLowerCase().trim();
+      if (!EMAIL.test(email)) throw new HttpError(400, 'Enter a valid School Admin email.');
+      if (await User.exists({ email, _id: { $ne: admin._id } })) throw new HttpError(409, 'This admin email is already registered.');
+      admin.email = email;
+    }
+    if (adminPassword) {
+      if (String(adminPassword).length < 10) throw new HttpError(400, 'School Admin password must contain at least 10 characters.');
+      admin.password = adminPassword;
+    }
+    await admin.save();
+  }
+  await school.save();
   res.json({ success: true, data: { school } });
 });
 

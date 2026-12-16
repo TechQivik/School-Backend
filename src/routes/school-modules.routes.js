@@ -274,6 +274,41 @@ router.get('/certificates/:id/pdf', authorize(...T), requireModule('CERTIFICATES
 
 // Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
 const f = (...x) => ['branchId', ...x];
+const transportFeeForType = (data) => {
+  const billingType = data.billingType || 'MONTHLY';
+  if (!['MONTHLY', 'TERM'].includes(billingType)) throw new HttpError(400, 'Choose Monthly or Term billing.');
+  const feeKey = billingType === 'TERM' ? 'termFee' : 'monthlyFee';
+  const fee = Number(data[feeKey]);
+  if (!Number.isFinite(fee) || fee < 0) throw new HttpError(400, `Enter a valid ${billingType === 'TERM' ? 'term' : 'monthly'} fee.`);
+  return billingType;
+};
+const transportBeforeCreate = async (_req, data) => {
+  const billingType = transportFeeForType(data);
+  return { data: { ...data, billingType } };
+};
+const transportBeforeUpdate = async (_req, patch, existing) => {
+  const merged = { ...existing, ...patch, billingType: patch.billingType || existing.billingType || 'MONTHLY' };
+  transportFeeForType(merged);
+  return { ...patch, billingType: merged.billingType };
+};
+const addTransportFeeSummaries = async (req, routes) => {
+  if (!routes.length) return routes;
+  const summaries = await O.FeeInvoice.aggregate([
+    { $match: { ...branchFilter(req), routeId: { $in: routes.map(route => route._id) }, category: 'TRANSPORT' } },
+    { $group: {
+      _id: '$routeId',
+      billed: { $sum: { $subtract: ['$amount', { $ifNull: ['$discount', 0] }] } },
+      collected: { $sum: { $ifNull: ['$paid', 0] } },
+      fullyPaid: { $sum: { $cond: [{ $eq: ['$status', 'PAID'] }, 1, 0] } },
+      partial: { $sum: { $cond: [{ $eq: ['$status', 'PARTIAL'] }, 1, 0] } },
+      unpaid: { $sum: { $cond: [{ $eq: ['$status', 'UNPAID'] }, 1, 0] } },
+    } },
+  ]);
+  const byRoute = new Map(summaries.map(summary => [String(summary._id), {
+    ...summary, balance: Math.max(0, summary.billed - summary.collected),
+  }]));
+  return routes.map(route => ({ ...route, feeSummary: byRoute.get(String(route._id)) || { billed: 0, collected: 0, balance: 0, fullyPaid: 0, partial: 0, unpaid: 0 } }));
+};
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
   ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
@@ -287,9 +322,18 @@ const defs = [
   ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
-  ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), { readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate }],
+  ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {
+    readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate,
+    searchExtra: async (req, regex) => {
+      const students = await A.Student.find({
+        ...await readFilter(req, 'students'),
+        $or: [{ name: { $regex: regex, $options: 'i' } }, { admissionNo: { $regex: regex, $options: 'i' } }],
+      }).select('_id').lean();
+      return students.length ? [{ studentId: { $in: students.map(student => student._id) } }] : [];
+    },
+  }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'monthlyFee'), { readRoles: ALL }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],

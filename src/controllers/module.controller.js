@@ -125,12 +125,10 @@ export const updateModuleScreens = asyncHandler(async (req, res) => {
     });
     return { key, name, isActive: screen.isActive !== false, sortOrder: index, fields };
   });
-  const module = await Module.findOneAndUpdate(
-    { _id: req.params.id, isDeleted: false },
-    { $set: { screens } },
-    { new: true, runValidators: true },
-  );
+  const module = await Module.findOne({ _id: req.params.id, isDeleted: false });
   if (!module) throw new HttpError(404, 'Module not found.');
+  module.screens = screens;
+  await module.save();
   res.json({ success: true, data: { module } });
 });
 

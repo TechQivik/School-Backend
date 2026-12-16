@@ -48,7 +48,10 @@ export const FeeInvoice = tenantModel('FeeInvoice', {
 export const Period = tenantModel('Timetable', { classId: oid('ClassRoom', { required: true }), day: { type: Number, min: 1, max: 7 }, period: Number, startTime: String, endTime: String, subjectId: oid('Subject'), teacherId: oid('Teacher') },
   [[{ schoolId: 1, branchId: 1, classId: 1, day: 1, period: 1 }, { unique: true }]]);
 
-export const TransportRoute = tenantModel('TransportRoute', { name: { type: String, required: true }, vehicleNo: String, driverName: String, driverPhone: String, stops: [String], monthlyFee: Number });
+export const TransportRoute = tenantModel('TransportRoute', {
+  name: { type: String, required: true }, vehicleNo: String, driverName: String, driverPhone: String, stops: [String],
+  billingType: { type: String, enum: ['MONTHLY', 'TERM'], default: 'MONTHLY' }, monthlyFee: Number, termFee: Number,
+});
 export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });

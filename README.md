@@ -37,6 +37,7 @@ All require a valid Super Admin session.
 - `GET /api/v1/schools?search=&status=&page=1&limit=20`
 - `POST /api/v1/schools`
 - `GET /api/v1/schools/:id`
+- `PATCH /api/v1/schools/:id` — update school details and optionally `adminName`, `adminEmail`, or `adminPassword` (10+ characters); passwords are never returned, and a blank password leaves the current one unchanged
 - `PATCH /api/v1/schools/:id/status` — `{ "status": "ACTIVE" | "PENDING" | "SUSPENDED" }`
 - `GET /api/v1/modules`
 - `POST /api/v1/modules` — `{ "key": "LIBRARY", "name": "Library" }`
@@ -55,6 +56,8 @@ Module keys are immutable after creation. Inactive modules are hidden from role 
 Active module screens appear as child navigation items for subscribed schools and are shown under their module in User Roles. Super Admins can configure screen fields (text, number, date, textarea, select, checkbox, and radio) and reorder them. Configured fields render on the screen, but custom-screen record submission and storage are not enabled. Duplicate screen keys and names, and duplicate field names within a screen, are rejected.
 
 School notification read state can be updated with `PATCH /api/v1/school/notifications/:id/read`. The authenticated user can only mark a notice read if it is available to their school, branch and role.
+
+Transport routes can bill monthly or by term. Monthly invoice requests use `{ "billingType": "MONTHLY", "month": "2026-12" }`; term requests use `{ "billingType": "TERM", "term": "TERM_1" }` (or `TERM_2` / `TERM_3`). Route records store the relevant monthly or per-term fee.
 
 ### Create school request example
 ```json

@@ -259,17 +259,22 @@ export async function payrollBeforeUpdate(req, patch, existing) {
 // POST /transport-routes/:id/invoices { month: "2026-12" } -> a fee invoice for every active student on the route.
 // They live in the normal Fee invoices list (category TRANSPORT), so they are paid and downloaded like any other invoice.
 export const generateTransportInvoices = asyncHandler(async (req, res) => {
-  const { month } = req.body || {};
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new HttpError(400, 'Choose the month to bill.');
+  const { month, term } = req.body || {};
   const route = await TransportRoute.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
   if (!route) throw new HttpError(404, 'Route not found.');
-  if (!(route.monthlyFee > 0)) throw new HttpError(400, 'Set a monthly fee on this route first.');
+  const billingType = route.billingType || 'MONTHLY';
+  if (req.body?.billingType && req.body.billingType !== billingType) throw new HttpError(400, 'Billing cycle does not match this transport route.');
+  if (billingType === 'MONTHLY' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new HttpError(400, 'Choose the month to bill.');
+  if (billingType === 'TERM' && !['TERM_1', 'TERM_2', 'TERM_3'].includes(term)) throw new HttpError(400, 'Choose a valid term to bill.');
+  const fee = billingType === 'TERM' ? route.termFee : route.monthlyFee;
+  if (!(fee > 0)) throw new HttpError(400, `Set a ${billingType === 'TERM' ? 'term' : 'monthly'} fee on this route first.`);
   const students = await Student.find({ schoolId: req.user.schoolId, transportRouteId: route._id, status: 'ACTIVE' }).select('_id classId branchId').lean();
   if (!students.length) throw new HttpError(400, 'No active students are assigned to this route. Choose the route on the student\'s record first.');
-  const label = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-  const title = `Transport fee - ${route.name} (${label})`, dueDate = new Date(`${month}-10T00:00:00Z`);
+  const label = billingType === 'TERM' ? term.replace('_', ' ') : new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const title = `Transport fee - ${route.name} (${label})`;
+  const dueDate = billingType === 'MONTHLY' ? new Date(`${month}-10T00:00:00Z`) : undefined;
   const r = await FeeInvoice.bulkWrite(students.map((st) => ({ updateOne: { filter: { studentId: st._id, routeId: route._id, title },
-    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: route.monthlyFee, dueDate, createdBy: req.user._id } }, upsert: true } })));
+    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: fee, ...(dueDate ? { dueDate } : {}), createdBy: req.user._id } }, upsert: true } })));
   const created = r.upsertedCount || 0;
   res.json({ success: true, message: created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`, data: { created, existing: students.length - created, students: students.length } });
 });

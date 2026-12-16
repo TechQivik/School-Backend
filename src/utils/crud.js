@@ -22,7 +22,7 @@ export async function readFilter(req, path) {
 //   afterCreate   async (req, doc) — side effects after a record is saved (e.g. send a notification)
 //   beforeUpdate  async (req, data, existing) => data — validate / recalculate before a PATCH is saved
 //   readExtra     async (req) => mongo filter | null — extra read restriction (e.g. notification dates)
-export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, fields, searchFields = ['name'], beforeCreate, afterCreate, beforeUpdate, readExtra }) {
+export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, readExtra }) {
   const r = Router();
   registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles });
   r.use(requireModule(moduleKey));
@@ -36,10 +36,16 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     const exact = {};
     for (const k of fields) if (rest[k] !== undefined && k !== 'branchId') exact[k] = rest[k];
     if (Object.keys(exact).length) parts.push(exact);
-    if (q) parts.push({ $or: searchFields.map((f) => ({ [f]: { $regex: String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } })) });
+    if (q) {
+      const regex = String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const alternatives = searchFields.map((f) => ({ [f]: { $regex: regex, $options: 'i' } }));
+      if (searchExtra) alternatives.push(...(await searchExtra(req, regex) || []));
+      if (alternatives.length) parts.push({ $or: alternatives });
+    }
     const filter = parts.length === 1 ? base : { $and: parts };
     const p = Math.max(1, +page || 1), l = Math.min(100, Math.max(1, +limit || 20));
-    const [items, total] = await Promise.all([Model.find(filter).sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(), Model.countDocuments(filter)]);
+    const [records, total] = await Promise.all([Model.find(filter).sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(), Model.countDocuments(filter)]);
+    const items = decorateItems ? await decorateItems(req, records) : records;
     res.json({ success: true, data: { items, pagination: { page: p, limit: l, total, pages: Math.ceil(total / l) } } });
   }));
   r.post('/', gate('create', writeRoles, moduleKey), asyncHandler(async (req, res) => {
