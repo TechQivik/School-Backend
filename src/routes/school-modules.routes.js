@@ -7,6 +7,7 @@ import { crudRouter, readFilter } from '../utils/crud.js';
 import * as A from '../models/academic.models.js';
 import * as O from '../models/ops.models.js';
 import * as C from '../modules/operations.controller.js';
+import * as EX from '../modules/exams.controller.js';
 import * as U from '../modules/users.controller.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -18,7 +19,11 @@ import * as RL from '../controllers/roles.controller.js';
 import * as TA from '../controllers/teacherAccess.controller.js';
 import * as G from '../controllers/groups.controller.js';
 import * as CE from '../controllers/certificate.controller.js';
+import * as QB from '../modules/questionbank.controller.js';
+import * as RCD from '../modules/reportcard.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
+import { syncStudentParent } from '../utils/studentParent.js';
+import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import Module from '../models/Module.js';
 
 const router = Router();
@@ -54,9 +59,25 @@ registerDefaults('REPORTS', { readRoles: SCH, createRoles: [], editRoles: [] });
 registerDefaults('WEBSITE', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
 registerDefaults('MULTI_BRANCH', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
 registerDefaults('AI_ASSISTANT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: [] });
+registerDefaults('MARKS', { readRoles: STAFF, createRoles: STAFF, editRoles: STAFF });
+registerDefaults('QUESTION_PAPERS', { readRoles: T, createRoles: T, editRoles: T, deleteRoles: ADMIN });
 
 router.get('/dashboard', authorize(...ADMIN, 'TEACHER'), RP.schoolDashboard);
 router.get('/reports/overview', authorize(...ADMIN), requireModule('REPORTS'), gate('view', ADMIN, 'REPORTS'), RP.schoolOverview);
+router.get('/report-card/design', authorize(...ADMIN), requireModule('EXAMS'), gate('view', ADMIN, 'EXAMS'), RCD.getDesign);
+router.put('/report-card/design', authorize(...ADMIN), requireModule('EXAMS'), gate('edit', ADMIN, 'EXAMS'), RCD.saveDesign);
+router.post('/report-card/design/suggest', authorize(...ADMIN), requireModule('EXAMS'), gate('create', ADMIN, 'EXAMS'), RCD.suggestDesign);
+router.post('/report-card/preview', authorize(...ADMIN), requireModule('EXAMS'), gate('view', ADMIN, 'EXAMS'), RCD.previewDesign);
+router.get('/question-bank/chapters', authorize(...T), requireModule('EXAMS'), gate('view', T, 'QUESTION_PAPERS'), QB.listChapters);
+router.post('/question-bank/chapters', authorize(...T), requireModule('EXAMS'), gate('create', T, 'QUESTION_PAPERS'), QB.addChapter);
+router.delete('/question-bank/chapters/:id', authorize(...T), requireModule('EXAMS'), gate('delete', T, 'QUESTION_PAPERS'), QB.deleteChapter);
+router.post('/question-bank/generate', authorize(...T), requireModule('EXAMS'), gate('create', T, 'QUESTION_PAPERS'), QB.generateQuestions);
+router.get('/question-papers', authorize(...T), requireModule('EXAMS'), gate('view', T, 'QUESTION_PAPERS'), QB.listPapers);
+router.post('/question-papers', authorize(...T), requireModule('EXAMS'), gate('create', T, 'QUESTION_PAPERS'), QB.savePaper);
+router.get('/question-papers/:id/pdf', authorize(...T), requireModule('EXAMS'), gate('view', T, 'QUESTION_PAPERS'), QB.paperPdf);
+router.get('/question-papers/:id', authorize(...T), requireModule('EXAMS'), gate('view', T, 'QUESTION_PAPERS'), QB.getPaper);
+router.put('/question-papers/:id', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'QUESTION_PAPERS'), QB.savePaper);
+router.delete('/question-papers/:id', authorize(...ADMIN), requireModule('EXAMS'), gate('delete', ADMIN, 'QUESTION_PAPERS'), QB.deletePaper);
 router.get('/teacher-access', authorize(...ADMIN), TA.context);
 router.post('/teacher-access/logins', authorize(...ADMIN), TA.createLogin);
 router.get('/teacher-access/:userId', authorize(...ADMIN), TA.read);
@@ -66,6 +87,11 @@ router.get('/roles', authorize(...ADMIN), RL.listRoles);
 router.put('/roles/:role/permissions', authorize(...ADMIN), RL.saveRolePermissions);
 router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
 router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
+router.get('/my-teacher-profile', authorize('TEACHER'), requireModule('LEAVE'), asyncHandler(async (req, res) => {
+  const profile = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id name staffId').lean();
+  if (!profile) throw new HttpError(404, 'Your teacher profile is not linked to this login.');
+  res.json({ success: true, data: { profile } });
+}));
 // Parent / student: the children linked to this login (used by the app's "My children" card)
 router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
 router.post('/branches', authorize(...ADMIN), requireModule('MULTI_BRANCH'), gate('create', ADMIN, 'MULTI_BRANCH'), C.createBranchWithLimit);
@@ -75,12 +101,21 @@ const attModule = (req) => ((req.body?.type || req.query?.type) === 'STAFF' ? 'S
 router.get('/attendance', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSheet);
 router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('create', T, attModule(req))(req, res, next), C.markAttendance);
 router.get('/attendance/summary', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSummary);
-router.patch('/leaves/:id/decision', authorize(...T), requireModule('LEAVE'), C.decideLeave);
+router.patch('/leaves/:id/decision', authorize(...ADMIN), requireModule('LEAVE'), gate('edit', ADMIN, 'LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
-router.post('/marks', authorize(...T), requireModule('EXAMS'), C.enterMarks);
-router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), C.examResults);
-router.post('/exams/:id/publish', authorize(...ADMIN), requireModule('EXAMS'), C.publishExam);
+router.post('/marks', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'MARKS'), EX.enterMarks);
+router.get('/exams/:id/marks-sheet', authorize(...T), requireModule('EXAMS'), gate('view', T, 'MARKS'), EX.marksSheet);
+router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), EX.examResults);
+router.get('/my-results', authorize('PARENT', 'STUDENT'), requireModule('EXAMS'), EX.myResults);
+router.post('/exams/:id/publish', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'MARKS'), EX.publishExam);
+router.post('/exams/:id/unpublish', authorize(...ADMIN), requireModule('EXAMS'), gate('edit', ADMIN, 'MARKS'), EX.unpublishExam);
+router.post('/exams/:id/report-card/:studentId/acknowledge', authorize('PARENT'), requireModule('EXAMS'), EX.acknowledgeReportCard);
+router.get('/exams/:id/report-cards', authorize(...T), requireModule('EXAMS'), EX.reportCard);
+router.get('/exams/:id/report-card/:studentId', authorize(...ALL), requireModule('EXAMS'), EX.reportCard);
+router.get('/exams/:id/remarks', authorize(...T), requireModule('EXAMS'), EX.getRemarks);
+router.put('/exams/:id/remarks', authorize(...T), requireModule('EXAMS'), EX.saveRemarks);
+router.post('/exams/:id/remarks/ai', authorize(...T), requireModule('EXAMS'), EX.aiRemarks);
 router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('FEES'), C.generateInvoices);
 router.get('/fee-invoices/:id/pdf', requireModule('FEES'), gate('view', ALL, 'FEES'), C.invoicePdf);
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
@@ -99,9 +134,69 @@ router.get('/ai/usage', ...aiGate, AI.usage);
 
 // New leave requests always start as PENDING (status changes only through /leaves/:id/decision),
 // and a parent may apply only for their own child.
+async function validateHomeworkTeacher(req, data, expectedBranchId) {
+  if (!mongoose.isValidObjectId(data.classId)) throw new HttpError(400, 'Choose a class.');
+  const classQuery = { _id: data.classId, schoolId: req.user.schoolId };
+  const branchId = req.user.role === 'TEACHER' ? req.user.branchId : expectedBranchId || req.body?.branchId;
+  if (branchId) classQuery.branchId = branchId;
+  const cls = await A.ClassRoom.findOne(classQuery).select('branchId classTeacherId').lean();
+  if (!cls) throw new HttpError(404, 'Class not found in this school or branch.');
+  let subject = null;
+  if (data.subjectId) {
+    if (!mongoose.isValidObjectId(data.subjectId)) throw new HttpError(400, 'Choose a valid subject.');
+    subject = await A.Subject.findOne({ _id: data.subjectId, schoolId: req.user.schoolId }).select('classId teacherId').lean();
+    if (!subject || (subject.classId && String(subject.classId) !== String(cls._id))) throw new HttpError(400, 'Choose a subject assigned to the selected class.');
+  }
+  const expectedTeacherId = subject?.teacherId || cls.classTeacherId;
+  if (!expectedTeacherId) throw new HttpError(400, 'Assign a teacher to this subject or class before creating homework.');
+  const teacherId = data.assignedTeacherId || expectedTeacherId;
+  if (String(teacherId) !== String(expectedTeacherId)) throw new HttpError(400, 'The assigned teacher must match the selected class or subject teacher.');
+  const teacherQuery = { _id: teacherId, schoolId: req.user.schoolId, branchId: cls.branchId };
+  if (req.user.role === 'TEACHER') teacherQuery.userId = req.user._id;
+  const teacher = await A.Teacher.findOne(teacherQuery).select('_id').lean();
+  if (!teacher) throw new HttpError(403, 'You can create homework only for your assigned class or subject.');
+  return { class: cls, assignedTeacherId: teacher._id };
+}
+async function homeworkBeforeCreate(req, data) {
+  const { class: cls, assignedTeacherId } = await validateHomeworkTeacher(req, data);
+  return { data: { ...data, assignedTeacherId }, branchId: cls.branchId };
+}
+async function homeworkBeforeUpdate(req, patch, existing) {
+  if (req.user.role === 'TEACHER' && String(existing.assignedTeacherId) !== String((await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean())?._id)) {
+    throw new HttpError(403, 'You can update only homework assigned to you.');
+  }
+  const merged = { ...existing, ...patch };
+  const { assignedTeacherId } = await validateHomeworkTeacher(req, merged, existing.branchId);
+  return { ...patch, assignedTeacherId };
+}
+async function syncHomeworkNotification(req, homework) {
+  const title = `Homework: ${homework.title}`;
+  const due = homework.dueDate ? ` Due ${new Date(homework.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}.` : '';
+  const values = { schoolId: homework.schoolId, branchId: homework.branchId, title, body: `New homework "${homework.title}" is available.${due}`, audience: 'CLASS', classId: homework.classId, source: 'HOMEWORK', createdBy: homework.createdBy || req.user._id, fromDate: todayStart(), toDate: null };
+  const existing = homework.notificationId && await O.Notification.findOne({ _id: homework.notificationId, schoolId: homework.schoolId }).select('_id').lean();
+  if (existing) {
+    await O.Notification.updateOne({ _id: homework.notificationId, schoolId: homework.schoolId }, { $set: { ...values, readBy: [] } });
+  } else {
+    const notification = await O.Notification.create(values);
+    homework.notificationId = notification._id;
+    await homework.save();
+  }
+}
+async function homeworkAfterDelete(_req, homework) {
+  if (homework.notificationId) await O.Notification.deleteOne({ _id: homework.notificationId, schoolId: homework.schoolId });
+}
+const homeworkAfterCreate = syncHomeworkNotification;
+const homeworkAfterUpdate = syncHomeworkNotification;
+
 async function leaveBeforeCreate(req, data) {
   data.status = 'PENDING';
   if (!['STUDENT', 'STAFF'].includes(data.applicantType)) throw new HttpError(400, 'Choose Student or Staff.');
+  if (req.user.role === 'TEACHER' && data.applicantType !== 'STAFF') throw new HttpError(403, 'Teachers can request leave only for themselves.');
+  if (req.user.role === 'TEACHER') {
+    const ownTeacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
+    if (!ownTeacher) throw new HttpError(404, 'Your teacher profile is not linked to this login.');
+    data.applicantId = ownTeacher._id;
+  }
   if (!mongoose.isValidObjectId(data.applicantId)) throw new HttpError(400, 'Choose the student / staff member.');
   if (data.fromDate && data.toDate && new Date(data.toDate) < new Date(data.fromDate)) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
   const schoolId = req.user.schoolId;
@@ -123,7 +218,9 @@ async function leaveBeforeCreate(req, data) {
     Object.assign(data, { applicantName: st.name, classId: st.classId, academicYearId: cls?.academicYearId });
     branchId = branchId || st.branchId;
   } else {
-    const t = await A.Teacher.findOne({ _id: data.applicantId, schoolId }).lean();
+    const teacherQuery = { _id: data.applicantId, schoolId };
+    if (req.user.role === 'TEACHER') teacherQuery.userId = req.user._id;
+    const t = await A.Teacher.findOne(teacherQuery).lean();
     if (!t) throw new HttpError(404, 'Staff member not found.');
     if (req.user.role === 'TEACHER' && String(t.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This staff member belongs to another branch.');
     const year = await A.AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
@@ -131,6 +228,11 @@ async function leaveBeforeCreate(req, data) {
     branchId = t.branchId;
   }
   return { data, branchId };
+}
+async function leaveReadExtra(req) {
+  if (req.user.role !== 'TEACHER') return null;
+  const teacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
+  return { applicantType: 'STAFF', applicantId: teacher?._id || null };
 }
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.
@@ -170,16 +272,113 @@ const admissionBeforeUpdate = async (req, patch, existing) => {
 };
 
 // ---- Exams: marks must make sense
-function checkSchedule(data) {
+function checkSchedule(data, { requireTimes = true } = {}) {
   if (data.startDate && data.endDate && new Date(data.endDate) < new Date(data.startDate)) throw new HttpError(400, 'The exam end date cannot be before the start date.');
+  const subjects = (data.schedule || []).map((row) => row.subjectId).filter(Boolean).map(String);
+  if (new Set(subjects).size !== subjects.length) throw new HttpError(400, 'Choose a subject only once in the exam schedule.');
   for (const row of data.schedule || []) {
+    if (!row.subjectId && Object.values(row.toObject ? row.toObject() : row).some((value) => value !== '' && value != null)) throw new HttpError(400, 'Choose a subject for every schedule row.');
+    if (row.subjectId && (requireTimes || row.startTime || row.endTime) && (!row.startTime || !row.endTime)) throw new HttpError(400, 'Choose both start and end times for every scheduled subject.');
+    if (row.startTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.startTime)) throw new HttpError(400, 'Enter a valid subject start time.');
+    if (row.endTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.endTime)) throw new HttpError(400, 'Enter a valid subject end time.');
+    if (row.startTime && row.endTime && row.endTime <= row.startTime) throw new HttpError(400, 'Each subject end time must be after its start time.');
     if (row.maxMarks === undefined && row.passMarks === undefined) continue;
     if (!(Number(row.maxMarks) > 0)) throw new HttpError(400, 'Max marks must be greater than zero for every subject row.');
     if (row.passMarks !== undefined && row.passMarks !== '' && (!(Number(row.passMarks) >= 0) || Number(row.passMarks) > Number(row.maxMarks))) throw new HttpError(400, 'Min (pass) marks cannot be more than the max marks.');
   }
 }
-const examBeforeCreate = async (req, data) => { checkSchedule(data); return { data }; };
-const examBeforeUpdate = async (req, patch, existing) => { checkSchedule({ ...existing, ...patch }); return patch; };
+async function setExamClasses(req, data, existing) {
+  const selected = data.classIds ?? (data.classId ? [data.classId] : existing ? (existing.classIds?.length ? existing.classIds : [existing.classId]) : []);
+  if (!Array.isArray(selected) || !selected.length || selected.some((id) => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose at least one valid class.');
+  const ids = [...new Set(selected.map(String))];
+  if (ids.length !== selected.length) throw new HttpError(400, 'Choose each class only once.');
+  const classes = await A.ClassRoom.find({ _id: { $in: ids }, schoolId: req.user.schoolId }).select('_id branchId').lean();
+  if (classes.length !== ids.length) throw new HttpError(400, 'One or more selected classes could not be found.');
+  const branchIds = new Set(classes.map((item) => String(item.branchId)));
+  if (branchIds.size !== 1 || (existing && String(classes[0].branchId) !== String(existing.branchId))) {
+    throw new HttpError(400, 'All exam classes must belong to the same branch.');
+  }
+  data.classIds = ids;
+  data.classId = ids[0];
+  return classes[0].branchId;
+}
+const examBeforeCreate = async (req, data) => {
+  checkSchedule(data);
+  const branchId = await setExamClasses(req, data);
+  return { data, branchId };
+};
+const examBeforeUpdate = async (req, patch, existing) => {
+  checkSchedule({ ...existing, ...patch }, { requireTimes: 'schedule' in patch });
+  if ('classIds' in patch || 'classId' in patch) await setExamClasses(req, patch, existing);
+  return patch;
+};
+const examsForViewer = async (req, records) => {
+  if (!['PARENT', 'STUDENT'].includes(req.user.role)) return records;
+  const family = await loadFamily(req);
+  const visibleClassIds = new Set(family.classIds.map(String));
+  return records.map((exam) => {
+    const classIds = (exam.classIds?.length ? exam.classIds : [exam.classId]).filter((id) => visibleClassIds.has(String(id)));
+    return { ...exam, classIds, classId: classIds[0] };
+  });
+};
+const validateStudentParent = (data) => {
+  const hasName = !!String(data.parentName || '').trim(), hasPhone = !!String(data.parentPhone || '').trim();
+  if (hasName !== hasPhone) throw new HttpError(400, 'Enter both the parent name and mobile number.');
+};
+const studentBeforeCreate = async (_req, data) => { validateStudentParent(data); return { data }; };
+const studentBeforeUpdate = async (_req, patch, existing) => { validateStudentParent({ ...existing, ...patch }); return patch; };
+
+async function validatedParentStudents(req, data, existing) {
+  const ids = data.studentIds ?? (existing?.studentIds || []);
+  if (!Array.isArray(ids) || ids.some((id) => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose valid students for this parent.');
+  const uniqueIds = [...new Set(ids.map(String))];
+  if (uniqueIds.length !== ids.length) throw new HttpError(400, 'Choose each student only once.');
+  if (!uniqueIds.length) throw new HttpError(400, 'Choose at least one student for this parent.');
+  const students = uniqueIds.length ? await A.Student.find({ _id: { $in: uniqueIds }, schoolId: req.user.schoolId }).select('_id branchId').lean() : [];
+  if (students.length !== uniqueIds.length) throw new HttpError(400, 'One or more selected students could not be found in this school.');
+  data.studentIds = uniqueIds;
+  return students[0]?.branchId || existing?.branchId;
+}
+
+async function validateParentContact(req, data, existing) {
+  const phone = String(data.phone ?? existing?.phone ?? '').trim();
+  if (!phone) throw new HttpError(400, 'Parent mobile number is required.');
+  data.phone = phone;
+  const duplicate = await A.Parent.exists({ schoolId: req.user.schoolId, phone, ...(existing ? { _id: { $ne: existing._id } } : {}) });
+  if (duplicate) throw new HttpError(409, 'A parent with this mobile number already exists. Edit that parent and add the student there.');
+}
+const parentBeforeCreate = async (req, data) => {
+  await validateParentContact(req, data);
+  return { data, branchId: await validatedParentStudents(req, data) };
+};
+const parentBeforeUpdate = async (req, patch, existing) => {
+  if ('phone' in patch) await validateParentContact(req, patch, existing);
+  if ('studentIds' in patch) await validatedParentStudents(req, patch, existing);
+  return patch;
+};
+async function syncParentStudents(parent) {
+  const nextIds = (parent.studentIds || []).map(String);
+  await A.Student.updateMany({ schoolId: parent.schoolId, parentIds: parent._id, _id: { $nin: nextIds } }, { $pull: { parentIds: parent._id } });
+  if (nextIds.length) await A.Student.updateMany({ schoolId: parent.schoolId, _id: { $in: nextIds } }, {
+    $addToSet: { parentIds: parent._id },
+    $set: { parentName: parent.name, parentPhone: parent.phone, parentOccupation: parent.occupation || '', guardianName: parent.guardianName || '' },
+  });
+}
+const decorateParents = async (req, parents) => {
+  if (!parents.length) return parents;
+  const parentIds = parents.map((parent) => parent._id);
+  const directIds = parents.flatMap((parent) => parent.studentIds || []);
+  const students = await A.Student.find({
+    ...await readFilter(req, 'students'),
+    $or: [{ _id: { $in: directIds } }, { parentIds: { $in: parentIds } }],
+  }).select('name admissionNo classId parentIds').lean();
+  const classes = await A.ClassRoom.find({ _id: { $in: students.map((student) => student.classId) } }).select('name section').lean();
+  const classById = new Map(classes.map((item) => [String(item._id), `${item.name}${item.section ? ` - ${item.section}` : ''}`]));
+  return parents.map((parent) => {
+    const linked = students.filter((student) => (parent.studentIds || []).some((id) => String(id) === String(student._id)) || (student.parentIds || []).some((id) => String(id) === String(parent._id)));
+    return { ...parent, studentNames: linked.map((student) => `${student.name}${student.admissionNo ? ` (${student.admissionNo})` : ''} · ${classById.get(String(student.classId)) || 'Class not set'}`) };
+  });
+};
 
 // ---- Fee invoices: only active students (not TC issued / alumni); remember the class for class-wise lists
 async function invoiceBeforeCreate(req, data) {
@@ -193,6 +392,110 @@ async function invoiceBeforeCreate(req, data) {
   delete data.category; data.classId = st.classId;
   return { data, branchId: st.branchId };
 }
+async function invoiceAfterCreate(req, invoice) {
+  const row = invoice.toObject ? invoice.toObject() : invoice;
+  await scheduleFeeDueNotifications([row], req.user._id);
+}
+async function invoiceAfterUpdate(req, invoice) {
+  const row = invoice.toObject ? invoice.toObject() : invoice;
+  await scheduleFeeDueNotifications([row], req.user._id);
+}
+async function portfolioBeforeCreate(req, data, expectedBranchId) {
+  const branchId = req.user.role === 'TEACHER' ? req.user.branchId : expectedBranchId || req.body?.branchId;
+  const student = mongoose.isValidObjectId(data.studentId)
+    ? await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId, status: 'ACTIVE', ...(branchId ? { branchId } : {}) }).select('classId branchId').lean()
+    : null;
+  if (!student) throw new HttpError(404, 'Active student not found.');
+  if (data.classId && String(data.classId) !== String(student.classId)) throw new HttpError(400, 'The selected student does not belong to this class.');
+  data.classId = student.classId;
+  return { data, branchId: student.branchId };
+}
+async function portfolioBeforeUpdate(req, patch, existing) {
+  const merged = { ...existing, ...patch };
+  const result = await portfolioBeforeCreate(req, merged, existing.branchId);
+  return { ...patch, classId: result.data.classId };
+}
+async function feeStructureBeforeCreate(req, data, expectedBranchId) {
+  const classIds = [...new Set((data.classIds || (data.classId ? [data.classId] : [])).map(String))];
+  if (!classIds.length || classIds.some((id) => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose one or more classes for this fee structure.');
+  const branchId = req.user.role === 'TEACHER' ? req.user.branchId : expectedBranchId || req.body?.branchId;
+  const classes = await A.ClassRoom.find({ _id: { $in: classIds }, schoolId: req.user.schoolId, ...(branchId ? { branchId } : {}) }).select('_id branchId academicYearId').lean();
+  if (classes.length !== classIds.length) throw new HttpError(404, 'One or more selected classes are outside your school or branch.');
+  if (classes.some((item) => String(item.academicYearId) !== String(data.academicYearId))) throw new HttpError(400, 'All selected classes must belong to the chosen academic year.');
+  if (new Set(classes.map((item) => String(item.branchId))).size !== 1) throw new HttpError(400, 'Select classes from the same branch.');
+  data.classIds = classIds;
+  data.classId = classIds[0];
+  return { data, branchId: classes[0].branchId };
+}
+async function feeStructureBeforeUpdate(req, patch, existing) {
+  if (patch.classIds === undefined && patch.classId === undefined && patch.academicYearId === undefined) return patch;
+  const merged = { ...existing, ...patch };
+  const result = await feeStructureBeforeCreate(req, merged, existing.branchId);
+  return { ...patch, classIds: result.data.classIds, classId: result.data.classId };
+}
+
+async function timetableClass(req, classId) {
+  if (!mongoose.isValidObjectId(classId)) throw new HttpError(404, 'Class not found.');
+  const cls = await A.ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, ...branchFilter(req) }).select('_id branchId name section').lean();
+  if (!cls) throw new HttpError(404, 'Class not found.');
+  if (['PARENT', 'STUDENT'].includes(req.user.role)) {
+    const family = await loadFamily(req);
+    if (!family.classIds.some((id) => String(id) === String(cls._id))) throw new HttpError(404, 'Class not found.');
+  }
+  return cls;
+}
+router.get('/timetable/class/:classId', authorize(...ALL), requireModule('TIMETABLE'), gate('view', ALL, 'TIMETABLE'), asyncHandler(async (req, res) => {
+  const cls = await timetableClass(req, req.params.classId);
+  const items = await O.Period.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId: cls._id }).sort({ day: 1, period: 1 }).lean();
+  res.json({ success: true, data: { class: cls, items } });
+}));
+router.put('/timetable/class/:classId', authorize(...ADMIN), requireModule('TIMETABLE'), gate('edit', ADMIN, 'TIMETABLE'), asyncHandler(async (req, res) => {
+  const cls = await timetableClass(req, req.params.classId);
+  const entries = req.body?.items;
+  if (!Array.isArray(entries) || entries.length > 84) throw new HttpError(400, 'Submit a valid timetable with no more than 12 periods per day.');
+  const keys = new Set();
+  const subjects = new Set(entries.map((item) => item.subjectId).filter(Boolean).map(String));
+  const subjectRows = await A.Subject.find({ _id: { $in: [...subjects] }, schoolId: req.user.schoolId }).select('_id classId teacherId').lean();
+  const subjectById = new Map(subjectRows.map((item) => [String(item._id), item]));
+  const teachers = new Set(subjectRows.map((item) => item.teacherId).filter(Boolean).map(String));
+  if (teachers.size) {
+    const found = await A.Teacher.find({ _id: { $in: [...teachers] }, schoolId: req.user.schoolId, branchId: cls.branchId }).select('_id').lean();
+    if (found.length !== teachers.size) throw new HttpError(400, 'A subject teacher does not belong to this class branch.');
+  }
+  const clean = entries.map((item) => {
+    const day = Number(item.day), period = Number(item.period);
+    if (!Number.isInteger(day) || day < 1 || day > 7 || !Number.isInteger(period) || period < 1 || period > 12) throw new HttpError(400, 'Each timetable item needs a weekday (1–7) and period (1–12).');
+    const key = `${day}:${period}`;
+    if (keys.has(key)) throw new HttpError(400, 'A weekday and period can only be listed once.');
+    keys.add(key);
+    const startTime = normalizeTime(item.startTime), endTime = normalizeTime(item.endTime);
+    if (!item.subjectId || !subjectById.has(String(item.subjectId))) throw new HttpError(400, 'Choose a valid subject for every scheduled period.');
+    const subject = subjectById.get(String(item.subjectId));
+    if (subject.classId && String(subject.classId) !== String(cls._id)) throw new HttpError(400, 'A selected subject belongs to another class.');
+    if (!startTime || !endTime || endTime <= startTime) throw new HttpError(400, 'Each period needs a valid start and end time; end must be later.');
+    const teacherId = subject.teacherId || null;
+    return { schoolId: req.user.schoolId, branchId: cls.branchId, classId: cls._id, day, period, startTime, endTime, subjectId: subject._id, teacherId, createdBy: req.user._id };
+  });
+  if (clean.length) await O.Period.bulkWrite(clean.map((item) => ({ updateOne: {
+    filter: { schoolId: item.schoolId, branchId: item.branchId, classId: item.classId, day: item.day, period: item.period },
+    update: { $set: item }, upsert: true,
+  } })));
+  const keep = clean.map(({ day, period }) => ({ day, period }));
+  await O.Period.deleteMany({ schoolId: req.user.schoolId, branchId: cls.branchId, classId: cls._id, ...(keep.length ? { $nor: keep } : {}) });
+  const items = await O.Period.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId: cls._id }).sort({ day: 1, period: 1 }).lean();
+  res.json({ success: true, message: 'Class timetable saved.', data: { class: cls, items } });
+}));
+
+router.get('/transport-routes/:id/students', authorize(...T), requireModule('TRANSPORT'), gate('view', T, 'TRANSPORT'), asyncHandler(async (req, res) => {
+  const route = await O.TransportRoute.findOne({ _id: req.params.id, ...branchFilter(req) }).select('_id name').lean();
+  if (!route) throw new HttpError(404, 'Transport route not found.');
+  const students = await A.Student.find({ schoolId: req.user.schoolId, branchId: route.branchId, transportRouteId: route._id, status: 'ACTIVE' }).select('name admissionNo classId parentName parentPhone').sort({ name: 1 }).lean();
+  const classIds = [...new Set(students.map((student) => String(student.classId)))];
+  const classes = await A.ClassRoom.find({ _id: { $in: classIds } }).select('name section').lean();
+  const classById = new Map(classes.map((item) => [String(item._id), `${item.name}${item.section ? ` ${item.section}` : ''}`]));
+  res.json({ success: true, data: { route, items: students.map((student) => ({ ...student, className: classById.get(String(student.classId)) || '' })) } });
+}));
+
 // Older invoices were saved without a class: fill it in from the student the first time the list is opened.
 const backfillInvoiceClass = asyncHandler(async (req, res, next) => {
   const schoolId = req.user.schoolId;
@@ -220,7 +523,11 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
 async function notificationReadExtra(req) {
   if (req.user.role === 'SCHOOL_ADMIN') return null;
   const now = new Date(), d0 = todayStart();
-  return { $and: [{ $or: [{ fromDate: null }, { fromDate: { $lte: now } }] }, { $or: [{ toDate: null }, { toDate: { $gte: d0 } }] }, ...(req.user.role === 'TEACHER' ? [{ audience: { $in: ['ALL', 'TEACHERS', 'CLASS'] } }] : [])] };
+  return { $and: [
+    { $or: [{ fromDate: null }, { fromDate: { $lte: now } }] },
+    { $or: [{ toDate: null }, { toDate: { $gte: d0 } }] },
+    ...(req.user.role === 'TEACHER' ? [{ $or: [{ audience: { $in: ['ALL', 'TEACHERS', 'CLASS'] } }, { audience: 'TARGETED', recipientUserIds: req.user._id }] }] : []),
+  ] };
 }
 router.patch('/notifications/:id/read', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
   const extra = await notificationReadExtra(req);
@@ -228,6 +535,12 @@ router.patch('/notifications/:id/read', authorize(...ALL), requireModule('NOTIFI
   const item = await O.Notification.findOneAndUpdate(filter, { $addToSet: { readBy: req.user._id } }, { new: true }).select('_id readBy').lean();
   if (!item) throw new HttpError(404, 'Notification not found.');
   res.json({ success: true, data: { item } });
+}));
+router.get('/notifications/unread-count', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
+  const extra = await notificationReadExtra(req);
+  const filter = { $and: [await readFilter(req, 'notifications'), { readBy: { $ne: req.user._id } }, ...(extra ? [extra] : [])] };
+  const count = await O.Notification.countDocuments(filter);
+  res.json({ success: true, data: { count } });
 }));
 
 // ---- Meetings: date + time, and a notification to the chosen audience
@@ -267,6 +580,9 @@ router.patch('/groups/:id', authorize(...ADMIN), requireModule('STUDENTS'), gate
 router.delete('/groups/:id', authorize(...ADMIN), requireModule('STUDENTS'), gate('delete', ADMIN, 'STUDENTS'), G.deleteGroup);
 router.get('/inventory/low-stock', authorize(...T), requireModule('INVENTORY'), gate('view', T, 'INVENTORY'), C.lowStock);
 router.post('/transport-routes/:id/invoices', authorize(...ADMIN), requireModule('TRANSPORT'), gate('edit', ADMIN, 'TRANSPORT'), C.generateTransportInvoices);
+router.post('/fee-invoices/bulk', authorize(...ADMIN), requireModule('FEES'), gate('create', ADMIN, 'FEES'), C.createBulkInvoices);
+router.post('/fee-invoices/:id/report-payment', authorize('PARENT'), requireModule('FEES'), C.reportInvoicePayment);
+router.patch('/fee-invoices/:id/payments/:paymentId/decision', authorize(...ADMIN), requireModule('FEES'), gate('edit', ADMIN, 'FEES'), C.decideInvoicePayment);
 router.get('/fee-invoices', backfillInvoiceClass);
 router.post('/certificates/bulk', authorize(...ADMIN), requireModule('CERTIFICATES'), gate('create', ADMIN, 'CERTIFICATES'), CE.bulkGenerate);
 router.get('/certificates/bulk-pdf', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.bulkPdf);
@@ -313,17 +629,21 @@ const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
   ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
-  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'dob', 'gender', 'classId', 'rollNo', 'parentIds', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo'] }],
-  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'basicSalary', 'userId'), { searchFields: ['name', 'staffId'] }],
-  ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'userId'), { searchFields: ['name', 'phone'] }],
-  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'appliedGroup', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
-  ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing) }],
+  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'] }],
+  ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'guardianName', 'studentIds', 'userId'), {
+    searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
+    beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
+    decorateItems: decorateParents,
+  }],
+  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
+  ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: T, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate }],
-  ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate }],
-  ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'academicYearId', 'components')],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ALL, searchFields: ['reason'], beforeCreate: leaveBeforeCreate, readExtra: leaveReadExtra }],
+  ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'classIds', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate, decorateItems: examsForViewer }],
+  ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'classIds', 'academicYearId', 'components'), { beforeCreate: feeStructureBeforeCreate, beforeUpdate: feeStructureBeforeUpdate }],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {
-    readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate,
+    readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate, afterCreate: invoiceAfterCreate, afterUpdate: invoiceAfterUpdate,
     searchExtra: async (req, regex) => {
       const students = await A.Student.find({
         ...await readFilter(req, 'students'),
@@ -338,7 +658,7 @@ const defs = [
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],
   ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
-  ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
+  ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'classId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: portfolioBeforeCreate, beforeUpdate: portfolioBeforeUpdate }],
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
   ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'], beforeCreate: meetingBeforeCreate, afterCreate: meetingAfterCreate, beforeUpdate: meetingBeforeUpdate }],
   ['extra-curricular', O.ExtraCurricular, 'EXTRA_CURRICULAR', f('studentId', 'activity', 'category', 'level', 'position', 'achievement', 'date', 'remarks'), { writeRoles: T, readRoles: ALL, searchFields: ['activity', 'achievement', 'position'], beforeCreate: extraBeforeCreate }],

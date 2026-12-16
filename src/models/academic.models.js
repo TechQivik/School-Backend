@@ -27,6 +27,7 @@ export const Subject = tenantModel('Subject', {
 export const Student = tenantModel('Student', {
   admissionNo: { type: String, required: true },
   name: { type: String, required: true },
+  parentName: String, parentOccupation: String, guardianName: String, parentPhone: String,
   dob: Date, gender: { type: String, enum: ['MALE', 'FEMALE', 'OTHER'] },
   classId: oid('ClassRoom', { required: true }), rollNo: String,
   parentIds: [oid('Parent')],
@@ -38,17 +39,20 @@ export const Student = tenantModel('Student', {
 export const Teacher = tenantModel('Teacher', {
   name: { type: String, required: true }, staffId: { type: String, required: true },
   phone: String, email: String, qualification: String, joiningDate: Date,
-  basicSalary: { type: Number, default: 0 }, userId: oid('User'),
+  experienceYears: { type: Number, min: 0 }, previousInstitutionCertificates: [{ name: String, institution: String, year: Number, documentUrl: String, _id: false }],
+  guardianName: String, guardianPhone: String, maritalStatus: { type: String, enum: ['MARRIED', 'UNMARRIED'] },
+  employmentStatus: { type: String, enum: ['WORKING', 'NOTICE_PERIOD', 'RELIEVED'], default: 'WORKING' }, noticePeriodDays: { type: Number, min: 0 },
+  basicSalary: { type: Number, default: 0 }, salaryAllowances: { type: Number, default: 0 }, salaryDeductions: { type: Number, default: 0 }, userId: oid('User'),
 }, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
 
 export const Parent = tenantModel('Parent', {
   name: { type: String, required: true }, phone: { type: String, required: true }, email: String,
-  occupation: String, userId: oid('User'),
+  occupation: String, guardianName: String, studentIds: [oid('Student')], userId: oid('User'),
 });
 
 export const Admission = tenantModel('Admission', {
   applicantName: { type: String, required: true }, dob: Date, appliedClass: String, appliedGroup: String,
-  guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
+  parentName: String, parentOccupation: String, guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
   status: { type: String, enum: ['APPLIED', 'SHORTLISTED', 'APPROVED', 'REJECTED', 'ENROLLED'], default: 'APPLIED' },
   studentId: oid('Student'),
 });
@@ -58,5 +62,6 @@ export const GROUP_DEFAULTS = ['Bio-Maths', 'Computer Science', 'Pure Science', 
 export const StudentGroup = mongoose.model('StudentGroup', new mongoose.Schema({
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', required: true, index: true },
   name: { type: String, required: true, trim: true },
+  isActive: { type: Boolean, default: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true }).index({ schoolId: 1, name: 1 }, { unique: true }));

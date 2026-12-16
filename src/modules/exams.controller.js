@@ -4,7 +4,7 @@ import { AcademicYear, ClassRoom, Student, Subject } from '../models/academic.mo
 import { Attendance, Exam, Mark } from '../models/ops.models.js';
 import School from '../models/School.js';
 import ReportCardDesign from '../models/ReportCardDesign.js';
-import { ExamRemark } from '../models/exam-extra.models.js';
+import { ExamRemark, ReportCardAcknowledgement } from '../models/exam-extra.models.js';
 import { generateJson } from '../ai/provider.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -19,6 +19,31 @@ const rollKey = (s) => { const n = parseInt(s.rollNo, 10); return [Number.isFini
 const byRoll = (a, b) => { const x = rollKey(a), y = rollKey(b); return x[0] - y[0] || x[1].localeCompare(y[1]) || x[2].localeCompare(y[2]); };
 const className = (c) => (c ? `${c.name}${c.section ? ' ' + c.section : ''}` : '');
 const passMarkOf = (slot) => slot.passMarks ?? Math.ceil((slot.maxMarks || 0) * 0.35);
+const classIdsOf = (exam) => exam.classIds?.length ? exam.classIds : exam.classId ? [exam.classId] : [];
+
+async function classIdFor(req, exam) {
+  const ids = classIdsOf(exam);
+  const requested = req.query.classId || req.body?.classId;
+  if (requested && !ids.some((id) => String(id) === String(requested))) throw new HttpError(400, 'Choose a class included in this exam.');
+  if (isFamily(req)) {
+    const family = await loadFamily(req);
+    const classId = requested || ids.find((id) => family.classIds.some((familyId) => String(familyId) === String(id)));
+    if (!classId || !family.classIds.some((id) => String(id) === String(classId))) throw new HttpError(404, 'Exam not found.');
+    return classId;
+  }
+  return requested || ids[0];
+}
+
+async function examClasses(exam, req) {
+  let ids = classIdsOf(exam);
+  if (req && isFamily(req)) {
+    const family = await loadFamily(req);
+    ids = ids.filter((id) => family.classIds.some((familyId) => String(familyId) === String(id)));
+  }
+  const classes = await ClassRoom.find({ _id: { $in: ids }, schoolId: exam.schoolId }).select('_id name section').lean();
+  const byId = new Map(classes.map((item) => [String(item._id), item]));
+  return ids.map((id) => byId.get(String(id))).filter(Boolean);
+}
 
 async function loadExam(req, id) {
   if (!isId(id)) throw new HttpError(404, 'Exam not found.');
@@ -26,22 +51,22 @@ async function loadExam(req, id) {
   if (!exam) throw new HttpError(404, 'Exam not found.');
   if (isFamily(req)) {
     const fam = await loadFamily(req);
-    if (!fam.classIds.some((c) => String(c) === String(exam.classId))) throw new HttpError(404, 'Exam not found.');
+    if (!classIdsOf(exam).some((c) => fam.classIds.some((id) => String(id) === String(c)))) throw new HttpError(404, 'Exam not found.');
     if (!exam.published) throw new HttpError(403, 'Results are not published yet.');
   }
   return exam;
 }
 
 /** Everything needed to show results: class, subjects, students and computed rows (ranked). */
-async function compute(exam) {
+async function compute(exam, classId = classIdsOf(exam)[0]) {
   const [cls, subjects, students, marks] = await Promise.all([
-    ClassRoom.findById(exam.classId).lean(),
+    ClassRoom.findOne({ _id: classId, schoolId: exam.schoolId }).lean(),
     Subject.find({ schoolId: exam.schoolId, _id: { $in: (exam.schedule || []).map((s) => s.subjectId) } }).select('name').lean(),
-    Student.find({ schoolId: exam.schoolId, classId: exam.classId, status: 'ACTIVE' }).select('name rollNo admissionNo').lean(),
+    Student.find({ schoolId: exam.schoolId, classId, status: 'ACTIVE' }).select('name rollNo admissionNo').lean(),
     Mark.find({ examId: exam._id }).lean(),
   ]);
   const subjName = new Map(subjects.map((s) => [String(s._id), s.name]));
-  const schedule = (exam.schedule || []).map((s) => ({ subjectId: s.subjectId, subject: subjName.get(String(s.subjectId)) || 'Subject', date: s.date, maxMarks: s.maxMarks || 0, passMarks: passMarkOf(s) }));
+  const schedule = (exam.schedule || []).map((s) => ({ subjectId: s.subjectId, subject: subjName.get(String(s.subjectId)) || 'Subject', date: s.date, startTime: s.startTime, endTime: s.endTime, maxMarks: s.maxMarks || 0, passMarks: passMarkOf(s) }));
   const slot = new Map(schedule.map((s) => [String(s.subjectId), s]));
   const byStudent = new Map();
   for (const m of marks) { if (!slot.has(String(m.subjectId))) continue; (byStudent.get(String(m.studentId)) || byStudent.set(String(m.studentId), []).get(String(m.studentId))).push(m); }
@@ -84,12 +109,13 @@ async function compute(exam) {
 export const marksSheet = asyncHandler(async (req, res) => {
   if (isFamily(req)) throw new HttpError(403, 'Only teachers and the school admin can enter marks.');
   const exam = await loadExam(req, req.params.id);
-  const { cls, schedule, rows, stats } = await compute(exam);
+  const classId = await classIdFor(req, exam);
+  const { cls, schedule, rows, stats } = await compute(exam, classId);
   const subjectId = req.query.subjectId || schedule[0]?.subjectId;
   const slot = schedule.find((s) => String(s.subjectId) === String(subjectId));
   const students = slot ? rows.map((r) => { const s = r.subjects.find((x) => String(x.subjectId) === String(slot.subjectId)); return { studentId: r.studentId, name: r.name, rollNo: r.rollNo, marks: s.marks, absent: s.absent, saved: s.marks !== null || s.absent }; }) : [];
   res.json({ success: true, data: {
-    exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, className: className(cls), board: cls?.board },
+    exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, classId, className: className(cls), classes: await examClasses(exam, req), board: cls?.board },
     schedule: stats.subjects.map((s) => ({ ...s, ...schedule.find((x) => String(x.subjectId) === String(s.subjectId)) })),
     subject: slot || null, students,
   } });
@@ -101,11 +127,12 @@ export const enterMarks = asyncHandler(async (req, res) => {
   if (!Array.isArray(entries) || !entries.length) throw new HttpError(400, 'Add marks for at least one student.');
   if (entries.length > 300) throw new HttpError(400, 'Too many students in one save.');
   const exam = await loadExam(req, examId);
+  const classId = await classIdFor(req, exam);
   if (exam.published) throw new HttpError(409, 'Results are published, so marks are locked. Ask the school admin to unpublish to correct marks.');
   const slot = (exam.schedule || []).find((s) => String(s.subjectId) === String(subjectId));
   if (!slot) throw new HttpError(400, 'This subject is not part of the exam.');
   const max = slot.maxMarks || 0;
-  const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId: exam.classId, _id: { $in: entries.map((e) => e.studentId).filter(isId) } }).select('_id').lean()).map((s) => String(s._id)));
+  const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId, _id: { $in: entries.map((e) => e.studentId).filter(isId) } }).select('_id').lean()).map((s) => String(s._id)));
   const clean = [];
   for (const e of entries) {
     if (!inClass.has(String(e.studentId))) throw new HttpError(400, 'One of the students is not in this class.');
@@ -126,11 +153,12 @@ export const enterMarks = asyncHandler(async (req, res) => {
 // GET /school/exams/:id/results   (staff: whole class + stats, before or after publishing; family: own children, published only)
 export const examResults = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
-  const { cls, board, schedule, rows, stats } = await compute(exam);
+  const classId = await classIdFor(req, exam);
+  const { cls, board, schedule, rows, stats } = await compute(exam, classId);
   let list = rows;
   if (isFamily(req)) { const fam = await loadFamily(req); list = rows.filter((r) => ownsStudent(fam, r.studentId)).map(({ admissionNo, ...r }) => ({ ...r, outOf: stats.complete })); }
   res.json({ success: true, data: {
-    exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, startDate: exam.startDate, endDate: exam.endDate, className: className(cls) },
+    exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, startDate: exam.startDate, endDate: exam.endDate, classId, classes: await examClasses(exam, req), className: className(cls) },
     board, schedule, results: list, scale: gradeScale(board),
     ...(isFamily(req) ? { stats: { classAverage: stats.classAverage, students: stats.complete } } : { stats }),
   } });
@@ -142,15 +170,34 @@ export const myResults = asyncHandler(async (req, res) => {
   const fam = await loadFamily(req);
   const child = (req.query.childId ? fam.students.find((s) => String(s._id) === String(req.query.childId)) : fam.students[0]);
   if (!child) return res.json({ success: true, data: { child: null, exams: [] } });
-  const exams = await Exam.find({ schoolId: req.user.schoolId, classId: child.classId, published: true }).sort({ startDate: -1, createdAt: -1 }).limit(20).lean();
+  const exams = await Exam.find({ schoolId: req.user.schoolId, $or: [{ classId: child.classId }, { classIds: child.classId }], published: true }).sort({ startDate: -1, createdAt: -1 }).limit(20).lean();
+  const acknowledgements = await ReportCardAcknowledgement.find({ schoolId: req.user.schoolId, studentId: child._id, parentUserId: req.user._id, examId: { $in: exams.map((exam) => exam._id) } }).select('examId parentName acknowledgedAt').lean();
+  const acknowledgementByExam = new Map(acknowledgements.map((item) => [String(item.examId), item]));
   const out = [];
   for (const exam of exams) {
-    const { rows, stats } = await compute(exam);
+    const { rows, stats } = await compute(exam, child.classId);
     const r = rows.find((x) => String(x.studentId) === String(child._id));
+    const acknowledgement = acknowledgementByExam.get(String(exam._id));
     out.push({ examId: exam._id, name: exam.name, term: exam.term, startDate: exam.startDate,
-      summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.complete } : null });
+      summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.complete } : null,
+      acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt } : null });
   }
   res.json({ success: true, data: { child: { _id: child._id, name: child.name }, exams: out } });
+});
+
+export const acknowledgeReportCard = asyncHandler(async (req, res) => {
+  if (req.user.role !== 'PARENT') throw new HttpError(403, 'Only a parent can acknowledge a report card.');
+  const family = await loadFamily(req);
+  if (!ownsStudent(family, req.params.studentId)) throw new HttpError(404, 'Student not found.');
+  const exam = await loadExam(req, req.params.id);
+  if (!exam.published) throw new HttpError(409, 'Report cards are available after results are published.');
+  const student = family.students.find((item) => String(item._id) === String(req.params.studentId));
+  const acknowledgement = await ReportCardAcknowledgement.findOneAndUpdate(
+    { schoolId: req.user.schoolId, examId: exam._id, studentId: student._id, parentUserId: req.user._id },
+    { $setOnInsert: { branchId: student.branchId, createdBy: req.user._id, parentName: family.parent?.name || 'Parent', acknowledgedAt: new Date() } },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  ).lean();
+  res.json({ success: true, message: 'Report card acknowledged.', data: { acknowledgement } });
 });
 
 // POST /school/exams/:id/unpublish   (admin) – reopen marks for correction
@@ -162,8 +209,12 @@ export const unpublishExam = asyncHandler(async (req, res) => {
 // POST /school/exams/:id/publish   (admin) – warns when marks are missing
 export const publishExam = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
-  const { stats } = await compute(exam);
-  const missing = stats.subjects.filter((s) => s.entered < stats.students).map((s) => s.subject);
+  const missing = [];
+  for (const classId of classIdsOf(exam)) {
+    const { cls, stats } = await compute(exam, classId);
+    const notEntered = stats.subjects.filter((s) => s.entered < stats.students).map((s) => `${className(cls)}: ${s.subject}`);
+    missing.push(...notEntered);
+  }
   if (missing.length && req.body?.force !== true) throw new HttpError(409, `Marks are missing in: ${missing.join(', ')}. Enter them first, or publish anyway.`);
   const doc = await Exam.findOneAndUpdate({ _id: exam._id }, { published: true }, { new: true });
   res.json({ success: true, message: 'Results published. Parents can now see them.', data: { exam: doc } });
@@ -185,10 +236,12 @@ async function attendanceFor(student, exam) {
 // GET /school/exams/:id/report-cards             → PDF for the whole class (staff)
 export const reportCard = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
+  const classId = await classIdFor(req, exam);
   const all = !req.params.studentId;
   if (all && isFamily(req)) throw new HttpError(403, 'You can download your own child’s report card.');
   if (!all && isFamily(req) && !ownsStudent(await loadFamily(req), req.params.studentId)) throw new HttpError(404, 'Student not found.');
-  const { cls, board, rows, stats } = await compute(exam);
+  const scopedExam = { ...exam, classId };
+  const { cls, board, rows, stats } = await compute(exam, classId);
   const pick = all ? rows.filter((r) => r.entered > 0) : rows.filter((r) => String(r.studentId) === String(req.params.studentId));
   if (!pick.length) throw new HttpError(404, all ? 'No marks entered yet.' : 'No marks found for this student.');
   const school = await School.findById(exam.schoolId).select('name city state').lean();
@@ -196,7 +249,12 @@ export const reportCard = asyncHandler(async (req, res) => {
   const design = await quiet(() => ReportCardDesign.findOne({ schoolId: exam.schoolId }).lean(), null);
   const remarks = new Map((await quiet(() => ExamRemark.find({ examId: exam._id }).lean(), [])).map((r) => [String(r.studentId), r.remark]));
   const cards = [];
-  for (const r of pick) cards.push({ ...r, attendance: await attendanceFor(r, exam), remark: remarks.get(String(r.studentId)) || '' });
+  for (const r of pick) {
+    const acknowledgement = isFamily(req)
+      ? await ReportCardAcknowledgement.findOne({ schoolId: req.user.schoolId, examId: exam._id, studentId: r.studentId, parentUserId: req.user._id }).select('parentName acknowledgedAt').lean()
+      : null;
+    cards.push({ ...r, attendance: await attendanceFor(r, scopedExam), remark: remarks.get(String(r.studentId)) || '', parentAcknowledgement: acknowledgement });
+  }
   const buf = buildReportCardPdf({ school, exam, cls, board, year: year?.name, cards, outOf: stats.complete, scale: gradeScale(board), design });
   const safe = `${all ? className(cls) : pick[0].name}-${exam.name}`.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
   res.setHeader('Content-Type', 'application/pdf');
@@ -209,7 +267,8 @@ export const reportCard = asyncHandler(async (req, res) => {
 export const getRemarks = asyncHandler(async (req, res) => {
   if (isFamily(req)) throw new HttpError(403, 'Only teachers and the school admin can see remarks here.');
   const exam = await loadExam(req, req.params.id);
-  const { rows } = await compute(exam);
+  const classId = await classIdFor(req, exam);
+  const { rows } = await compute(exam, classId);
   const saved = new Map((await ExamRemark.find({ examId: exam._id }).lean()).map((r) => [String(r.studentId), r.remark]));
   res.json({ success: true, data: { students: rows.map((r) => ({ studentId: r.studentId, name: r.name, rollNo: r.rollNo, percentage: r.percentage, grade: r.grade, result: r.result, remark: saved.get(String(r.studentId)) || '' })) } });
 });
@@ -218,9 +277,10 @@ export const getRemarks = asyncHandler(async (req, res) => {
 export const saveRemarks = asyncHandler(async (req, res) => {
   if (isFamily(req)) throw new HttpError(403, 'Only teachers and the school admin can write remarks.');
   const exam = await loadExam(req, req.params.id);
+  const classId = await classIdFor(req, exam);
   const list = (Array.isArray(req.body?.remarks) ? req.body.remarks : []).filter((r) => isId(r.studentId)).slice(0, 300);
   if (!list.length) throw new HttpError(400, 'Nothing to save.');
-  const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId: exam.classId, _id: { $in: list.map((r) => r.studentId) } }).select('_id').lean()).map((s) => String(s._id)));
+  const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId, _id: { $in: list.map((r) => r.studentId) } }).select('_id').lean()).map((s) => String(s._id)));
   const ok = list.filter((r) => inClass.has(String(r.studentId)));
   await ExamRemark.bulkWrite(ok.map((r) => ({ updateOne: { filter: { schoolId: exam.schoolId, examId: exam._id, studentId: r.studentId },
     update: { $set: { remark: String(r.remark || '').replace(/\s+/g, ' ').trim().slice(0, 300), updatedBy: req.user._id }, $setOnInsert: { schoolId: exam.schoolId, branchId: exam.branchId, createdBy: req.user._id } }, upsert: true } })));
@@ -231,7 +291,8 @@ export const saveRemarks = asyncHandler(async (req, res) => {
 export const aiRemarks = asyncHandler(async (req, res) => {
   if (isFamily(req)) throw new HttpError(403, 'Only teachers and the school admin can write remarks.');
   const exam = await loadExam(req, req.params.id);
-  const { rows } = await compute(exam);
+  const classId = await classIdFor(req, exam);
+  const { rows } = await compute(exam, classId);
   const want = Array.isArray(req.body?.studentIds) && req.body.studentIds.length ? new Set(req.body.studentIds.map(String)) : null;
   const pick = rows.filter((r) => r.entered > 0 && (!want || want.has(String(r.studentId)))).slice(0, 40);
   if (!pick.length) throw new HttpError(400, 'Enter marks first – remarks are written from the marks.');

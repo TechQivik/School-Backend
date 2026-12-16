@@ -5,6 +5,12 @@ export const ExamRemark = tenantModel('ExamRemark', {
   examId: oid('Exam', { required: true }), studentId: oid('Student', { required: true }), remark: { type: String, default: '' }, updatedBy: oid('User'),
 }, [[{ examId: 1, studentId: 1 }, { unique: true }]]);
 
+export const ReportCardAcknowledgement = tenantModel('ReportCardAcknowledgement', {
+  examId: oid('Exam', { required: true }), studentId: oid('Student', { required: true }),
+  parentUserId: oid('User', { required: true }), parentName: { type: String, required: true },
+  acknowledgedAt: { type: Date, default: Date.now },
+}, [[{ examId: 1, studentId: 1, parentUserId: 1 }, { unique: true }]]);
+
 // Chapter text taken from an uploaded textbook PDF (the file itself is not stored – only its text).
 export const ChapterMaterial = tenantModel('ChapterMaterial', {
   classId: oid('ClassRoom'), subjectId: oid('Subject'),

@@ -32,14 +32,15 @@ const idsAnyForm = (ids) => [...ids, ...ids.map(String)];
  * Extra MongoDB filter for a module when the user is a parent or student.
  * Returns null when the module is school-wide (events, transport, meetings) and needs no extra filter.
  */
-export function familyFilter(path, family, role) {
+export function familyFilter(path, family, role, userId) {
   const { studentIds = [], classIds = [] } = family || {};
   switch (path) {
     case 'homework':
     case 'daily-activities':
     case 'timetable':
-    case 'exams':
       return { classId: { $in: classIds } };
+    case 'exams':
+      return { $or: [{ classId: { $in: classIds } }, { classIds: { $in: classIds } }] };
     case 'fee-invoices':
     case 'portfolio':
     case 'extra-curricular':
@@ -52,6 +53,7 @@ export function familyFilter(path, family, role) {
           { audience: 'ALL' },
           ...(role === 'PARENT' ? [{ audience: 'PARENTS' }] : [{ audience: 'STUDENTS' }]),
           { audience: 'CLASS', classId: { $in: classIds } },
+          ...(userId ? [{ audience: 'TARGETED', recipientUserIds: userId }] : []),
         ],
       };
     default:

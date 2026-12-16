@@ -9,8 +9,8 @@ export const Attendance = tenantModel('Attendance', {
 }, [[{ schoolId: 1, branchId: 1, type: 1, date: 1, classId: 1 }, { unique: true }]]);
 
 export const Homework = tenantModel('Homework', {
-  classId: oid('ClassRoom', { required: true }), subjectId: oid('Subject'), title: { type: String, required: true },
-  description: String, dueDate: Date, attachments: [String],
+  classId: oid('ClassRoom', { required: true }), subjectId: oid('Subject'), assignedTeacherId: oid('Teacher'), title: { type: String, required: true },
+  description: String, dueDate: Date, attachments: [String], notificationId: oid('Notification'),
   signatures: [{ studentId: oid('Student'), parentId: oid('Parent'), signedAt: Date, _id: false }], // parent signature
 });
 export const DailyActivity = tenantModel('DailyActivity', { classId: oid('ClassRoom'), date: { type: Date, default: Date.now }, title: String, notes: String, mediaUrls: [String] });
@@ -23,9 +23,9 @@ export const Leave = tenantModel('Leave', {
 });
 
 export const Exam = tenantModel('Exam', {
-  name: { type: String, required: true }, classId: oid('ClassRoom', { required: true }), academicYearId: oid('AcademicYear'),
+  name: { type: String, required: true }, classId: oid('ClassRoom', { required: true }), classIds: [oid('ClassRoom')], academicYearId: oid('AcademicYear'),
   term: String, startDate: Date, endDate: Date, published: { type: Boolean, default: false },
-  schedule: [{ subjectId: oid('Subject'), date: Date, maxMarks: Number, passMarks: Number, _id: false }],
+  schedule: [{ subjectId: oid('Subject'), date: Date, startTime: String, endTime: String, maxMarks: Number, passMarks: Number, _id: false }],
 });
 export const Mark = tenantModel('Mark', {
   examId: oid('Exam', { required: true }), studentId: oid('Student', { required: true }),
@@ -33,16 +33,18 @@ export const Mark = tenantModel('Mark', {
 }, [[{ examId: 1, studentId: 1, subjectId: 1 }, { unique: true }]]);
 
 export const FeeStructure = tenantModel('FeeStructure', {
-  name: { type: String, required: true }, classId: oid('ClassRoom'), academicYearId: oid('AcademicYear', { required: true }),
+  name: { type: String, required: true }, classId: oid('ClassRoom'), classIds: [oid('ClassRoom')], academicYearId: oid('AcademicYear', { required: true }),
   components: [{ title: String, amount: Number, dueDate: Date, _id: false }],
 });
 export const FeeInvoice = tenantModel('FeeInvoice', {
   studentId: oid('Student', { required: true }), structureId: oid('FeeStructure'), title: String,
   classId: oid('ClassRoom'),                         // the student's class when the invoice was made (class-wise lists)
+  dueNotificationId: oid('Notification'),
   category: { type: String, enum: ['FEES', 'TRANSPORT'], default: 'FEES' }, routeId: oid('TransportRoute'),
   amount: { type: Number, required: true }, discount: { type: Number, default: 0 }, paid: { type: Number, default: 0 },
   dueDate: Date, status: { type: String, enum: ['UNPAID', 'PARTIAL', 'PAID'], default: 'UNPAID' },
-  payments: [{ amount: Number, mode: { type: String, enum: ['CASH', 'UPI', 'CARD', 'ONLINE'] }, ref: String, paidAt: { type: Date, default: Date.now }, receiptNo: String, _id: false }],
+  payments: [{ amount: Number, mode: { type: String, enum: ['CASH', 'UPI', 'CARD', 'ONLINE'] }, ref: String, paidAt: { type: Date, default: Date.now }, receiptNo: String,
+    approvalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'APPROVED' }, reportedBy: oid('User'), approvedBy: oid('User'), approvedAt: Date }],
 });
 
 export const Period = tenantModel('Timetable', { classId: oid('ClassRoom', { required: true }), day: { type: Number, min: 1, max: 7 }, period: Number, startTime: String, endTime: String, subjectId: oid('Subject'), teacherId: oid('Teacher') },
@@ -57,9 +59,10 @@ export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { requ
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });
 export const Event = tenantModel('Event', { name: { type: String, required: true }, date: Date, description: String, gallery: [String] });
 export const Certificate = tenantModel('Certificate', { studentId: oid('Student', { required: true }), type: { type: String, enum: ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'], required: true }, serialNo: String, issuedOn: { type: Date, default: Date.now }, remark: String, data: Object });
-export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), category: String, title: String, description: String, mediaUrls: [String], date: Date });
-export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
+export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), category: String, title: String, description: String, mediaUrls: [String], date: Date });
+export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS', 'TARGETED'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
   fromDate: Date, toDate: Date,      // shown / pushed to parents, teachers and students only between these dates (blank = always)
+  recipientUserIds: [oid('User')],
   source: String });                   // e.g. MEETING when it was created from a meeting
 export const ChatMessage = tenantModel('ChatMessage', { fromUserId: oid('User', { required: true }), toUserId: oid('User', { required: true }), text: { type: String, required: true } });
 export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'], default: 'ALL' }, notificationId: oid('Notification') });

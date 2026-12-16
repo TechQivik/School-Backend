@@ -1,5 +1,5 @@
-import { Student, Teacher, Admission, ClassRoom } from '../models/academic.models.js';
-import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll, InventoryItem, TransportRoute } from '../models/ops.models.js';
+import { Student, Teacher, Parent, Admission, ClassRoom } from '../models/academic.models.js';
+import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll, InventoryItem, TransportRoute, Notification } from '../models/ops.models.js';
 import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import School from '../models/School.js';
@@ -10,6 +10,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
 import { gradeFor, percentage } from '../utils/grading.js';
 import { isFamily, loadFamily, ownsStudent } from '../utils/family.js';
+import { syncStudentParent } from '../utils/studentParent.js';
+import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
@@ -68,6 +70,25 @@ export const decideLeave = asyncHandler(async (req, res) => {
   if (!['APPROVED', 'REJECTED'].includes(status)) throw new HttpError(400, 'status must be APPROVED or REJECTED.');
   const leave = await Leave.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req), status: 'PENDING' }, { status, decidedBy: req.user._id }, { new: true });
   if (!leave) throw new HttpError(404, 'Pending leave not found.');
+  let recipientUserIds = [];
+  if (leave.applicantType === 'STUDENT') {
+    const student = await Student.findOne({ _id: leave.applicantId, schoolId: req.user.schoolId }).select('userId parentIds').lean();
+    if (student) {
+      const parents = await Parent.find({ _id: { $in: student.parentIds || [] }, schoolId: req.user.schoolId }).select('userId').lean();
+      recipientUserIds = [...parents.map((parent) => parent.userId), student.userId].filter(Boolean);
+    }
+  } else {
+    const teacher = await Teacher.findOne({ _id: leave.applicantId, schoolId: req.user.schoolId }).select('userId').lean();
+    if (teacher?.userId) recipientUserIds = [teacher.userId];
+  }
+  if (recipientUserIds.length) {
+    await Notification.create({
+      schoolId: leave.schoolId, branchId: leave.branchId, title: `Leave ${status.toLowerCase()}`,
+      body: `${leave.applicantType === 'STUDENT' ? 'Student' : 'Teacher'} leave request for ${leave.applicantName || 'your account'} was ${status.toLowerCase()}.`,
+      audience: 'TARGETED', recipientUserIds: [...new Set(recipientUserIds.map(String))],
+      fromDate: new Date(new Date().toISOString().slice(0, 10)), source: 'LEAVE_DECISION', createdBy: req.user._id,
+    });
+  }
   res.json({ success: true, data: { leave } });
 });
 
@@ -98,7 +119,9 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
-  const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId, createdBy: req.user._id });
+  const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId,
+    parentName: adm.parentName, parentOccupation: adm.parentOccupation, guardianName: adm.guardianName, parentPhone: adm.phone, createdBy: req.user._id });
+  await syncStudentParent(student);
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
 });
@@ -155,15 +178,18 @@ export const generateInvoices = asyncHandler(async (req, res) => {
   if (!fs) throw new HttpError(404, 'Fee structure not found.');
   const comps = (fs.components || []).filter((c) => c.title && Number(c.amount) > 0);
   if (!comps.length) throw new HttpError(400, 'This fee structure has no fee components. Edit it and add at least one component with a title and an amount.');
-  const students = await Student.find({ schoolId: fs.schoolId, branchId: fs.branchId, status: 'ACTIVE', ...(fs.classId ? { classId: fs.classId } : {}) }).select('_id').lean();
-  if (!students.length) throw new HttpError(400, fs.classId ? 'There are no active students in the class chosen for this fee structure.' : 'There are no active students in this branch yet.');
+  const classIds = [...new Set((fs.classIds || (fs.classId ? [fs.classId] : [])).map(String))];
+  const students = await Student.find({ schoolId: fs.schoolId, branchId: fs.branchId, status: 'ACTIVE', ...(classIds.length ? { classId: { $in: classIds } } : {}) }).select('_id classId').lean();
+  if (!students.length) throw new HttpError(400, classIds.length ? 'There are no active students in the classes chosen for this fee structure.' : 'There are no active students in this branch yet.');
   const ops = [];
   for (const st of students) for (const c of comps) {
     ops.push({ updateOne: { filter: { studentId: st._id, structureId: fs._id, title: c.title },
-      update: { $setOnInsert: { schoolId: fs.schoolId, branchId: fs.branchId, amount: c.amount, dueDate: c.dueDate, createdBy: req.user._id } }, upsert: true } });
+      update: { $setOnInsert: { schoolId: fs.schoolId, branchId: fs.branchId, classId: st.classId, amount: c.amount, dueDate: c.dueDate, createdBy: req.user._id } }, upsert: true } });
   }
   const r = await FeeInvoice.bulkWrite(ops);
   const created = r.upsertedCount || 0, existing = ops.length - created;
+  const insertedIds = Object.values(r.upsertedIds || {}).map((item) => item?._id || item);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
   res.json({ success: true, message: created ? `${created} invoice(s) created for ${students.length} student(s)${existing ? `; ${existing} already existed` : ''}.` : `Nothing new to create: all ${existing} invoice(s) already exist.`, data: { created, existing, students: students.length } });
 });
 
@@ -192,10 +218,83 @@ export const recordPayment = asyncHandler(async (req, res) => {
   const due = inv.amount - inv.discount - inv.paid;
   if (amount > due) throw new HttpError(400, `Amount exceeds balance due (${due}).`);
   const receiptNo = `RCT-${Date.now().toString(36).toUpperCase()}`;
-  inv.payments.push({ amount, mode, ref, receiptNo }); inv.paid += amount;
+  inv.payments.push({ amount, mode, ref, receiptNo, approvalStatus: 'APPROVED', reportedBy: req.user._id, approvedBy: req.user._id, approvedAt: new Date() }); inv.paid += amount;
   inv.status = inv.paid >= inv.amount - inv.discount ? 'PAID' : 'PARTIAL';
   await inv.save();
+  await scheduleFeeDueNotifications([inv.toObject()], req.user._id);
   res.json({ success: true, data: { invoice: inv, receiptNo } });
+});
+export const reportInvoicePayment = asyncHandler(async (req, res) => {
+  const { amount, mode = 'ONLINE', ref } = req.body || {};
+  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) throw new HttpError(400, 'Enter a positive payment amount.');
+  if (!['CASH', 'UPI', 'CARD', 'ONLINE'].includes(mode)) throw new HttpError(400, 'Choose a valid payment mode.');
+  const inv = await FeeInvoice.findOne({ _id: req.params.id, schoolId: req.user.schoolId });
+  if (!inv) throw new HttpError(404, 'Invoice not found.');
+  const family = await loadFamily(req);
+  if (!family.students.some((student) => String(student._id) === String(inv.studentId))) throw new HttpError(404, 'Invoice not found.');
+  const due = Number(inv.amount) - Number(inv.discount || 0) - Number(inv.paid || 0);
+  const pending = inv.payments.filter((payment) => payment.approvalStatus === 'PENDING').reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  if (Number(amount) > due - pending) throw new HttpError(400, `Amount exceeds the unreported balance due (${Math.max(0, due - pending)}).`);
+  inv.payments.push({ amount: Number(amount), mode, ref: String(ref || '').slice(0, 120), approvalStatus: 'PENDING', reportedBy: req.user._id, paidAt: new Date() });
+  await inv.save();
+  res.status(201).json({ success: true, message: 'Payment submitted for School Admin confirmation.', data: { payment: inv.payments[inv.payments.length - 1] } });
+});
+
+export const decideInvoicePayment = asyncHandler(async (req, res) => {
+  const { status } = req.body || {};
+  if (!['APPROVED', 'REJECTED'].includes(status)) throw new HttpError(400, 'Choose APPROVED or REJECTED.');
+  const invoice = await FeeInvoice.findOne({ _id: req.params.id, ...branchFilter(req) });
+  if (!invoice) throw new HttpError(404, 'Invoice not found.');
+  const payment = invoice.payments.id(req.params.paymentId);
+  if (!payment || payment.approvalStatus !== 'PENDING') throw new HttpError(404, 'Pending payment report not found.');
+  if (status === 'APPROVED') {
+    const balance = Number(invoice.amount) - Number(invoice.discount || 0) - Number(invoice.paid || 0);
+    if (Number(payment.amount) > balance) throw new HttpError(409, 'This payment is now greater than the remaining invoice balance.');
+    invoice.paid += Number(payment.amount);
+    invoice.status = invoice.paid >= invoice.amount - invoice.discount ? 'PAID' : 'PARTIAL';
+    payment.approvedBy = req.user._id;
+    payment.approvedAt = new Date();
+  }
+  payment.approvalStatus = status;
+  await invoice.save();
+  await scheduleFeeDueNotifications([invoice.toObject()], req.user._id);
+  const student = await Student.findOne({ _id: invoice.studentId, schoolId: invoice.schoolId }).select('parentIds userId').lean();
+  if (student) {
+    const parents = await Parent.find({ _id: { $in: student.parentIds || [] }, schoolId: invoice.schoolId }).select('userId').lean();
+    const recipientUserIds = [...parents.map((parent) => parent.userId), student.userId].filter(Boolean);
+    if (recipientUserIds.length) await Notification.create({
+      schoolId: invoice.schoolId, branchId: invoice.branchId, title: `Payment ${status.toLowerCase()}`,
+      body: `Your payment of ₹${Number(payment.amount).toLocaleString('en-IN')} for ${invoice.title || 'a fee invoice'} was ${status.toLowerCase()}.`,
+      audience: 'TARGETED', recipientUserIds, fromDate: day(new Date()), source: 'FEE_PAYMENT', createdBy: req.user._id,
+    });
+  }
+  res.json({ success: true, message: `Payment ${status.toLowerCase()}.`, data: { invoice } });
+});
+
+export const createBulkInvoices = asyncHandler(async (req, res) => {
+  const { classIds = [], studentIds = [], title, amount, discount = 0, dueDate } = req.body || {};
+  const validIds = (ids) => Array.isArray(ids) && ids.length > 0 && ids.every((id) => mongoose.isValidObjectId(id));
+  if (!validIds(classIds) || !validIds(studentIds)) throw new HttpError(400, 'Choose one or more valid classes and students.');
+  if (!String(title || '').trim()) throw new HttpError(400, 'Invoice title is required.');
+  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) throw new HttpError(400, 'Amount must be greater than zero.');
+  if (!Number.isFinite(Number(discount)) || Number(discount) < 0 || Number(discount) > Number(amount)) throw new HttpError(400, 'Discount must be between zero and the invoice amount.');
+  const parsedDueDate = dueDate ? new Date(dueDate) : null;
+  if (parsedDueDate && Number.isNaN(parsedDueDate.getTime())) throw new HttpError(400, 'Choose a valid invoice due date.');
+  const classes = await ClassRoom.find({ _id: { $in: classIds }, schoolId: req.user.schoolId, ...branchFilter(req) }).select('_id').lean();
+  if (classes.length !== new Set(classIds.map(String)).size) throw new HttpError(404, 'One or more selected classes are outside your school or branch.');
+  const students = await Student.find({ _id: { $in: studentIds }, schoolId: req.user.schoolId, classId: { $in: classes.map((item) => item._id) }, status: 'ACTIVE', ...branchFilter(req) }).select('_id classId branchId').lean();
+  if (students.length !== new Set(studentIds.map(String)).size) throw new HttpError(400, 'Every selected student must be active and belong to one of the selected classes.');
+  const normalizedTitle = String(title).trim().slice(0, 120);
+  const ops = students.map((student) => ({ updateOne: {
+    filter: { studentId: student._id, category: 'FEES', title: normalizedTitle, dueDate: parsedDueDate },
+    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: student.branchId, classId: student.classId, amount: Number(amount), discount: Number(discount), ...(parsedDueDate ? { dueDate: parsedDueDate } : {}), category: 'FEES', createdBy: req.user._id } },
+    upsert: true,
+  } }));
+  const result = await FeeInvoice.bulkWrite(ops);
+  const insertedIds = Object.values(result.upsertedIds || {}).map((item) => item?._id || item);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
+  const created = result.upsertedCount || 0;
+  res.status(201).json({ success: true, message: created ? `${created} invoice(s) created for ${students.length} student(s)${students.length > created ? `; ${students.length - created} already existed` : ''}.` : `Nothing new to create: all ${students.length} invoice(s) already exist.`, data: { created, existing: students.length - created, students: students.length } });
 });
 export const feeDues = asyncHandler(async (req, res) => {
   const rows = await FeeInvoice.aggregate([{ $match: { ...branchFilter(req), status: { $ne: 'PAID' } } },
@@ -218,7 +317,7 @@ export const runPayroll = asyncHandler(async (req, res) => {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new HttpError(400, 'Choose a valid month.');
   const from = new Date(`${month}-01T00:00:00Z`), to = new Date(from); to.setUTCMonth(to.getUTCMonth() + 1);
   const monthDays = daysInMonth(month), schoolId = req.user.schoolId, scope = branchId ? { branchId } : {};
-  const teachers = await Teacher.find({ schoolId, ...scope }).lean();
+  const teachers = await Teacher.find({ schoolId, ...scope, employmentStatus: { $ne: 'RELIEVED' } }).lean();
   if (!teachers.length) throw new HttpError(400, 'There are no staff members to run payroll for.');
   const sheets = await Attendance.find({ schoolId, type: 'STAFF', date: { $gte: from, $lt: to }, ...scope }).select('date records').lean();
   const leaves = await Leave.find({ schoolId, applicantType: 'STAFF', status: 'APPROVED', fromDate: { $lt: to }, toDate: { $gte: from } }).select('applicantId fromDate toDate').lean();
@@ -239,8 +338,10 @@ export const runPayroll = asyncHandler(async (req, res) => {
     const row = await Payroll.findOne({ schoolId, teacherId: t._id, month });
     if (row?.status === 'PAID') { skipped++; continue; }   // never rewrite a paid month
     const basic = t.basicSalary || 0;
-    const data = { teacherName: t.name, staffId: t.staffId, basic, lopDays, monthDays, branchId: t.branchId };
-    data.net = payrollNet({ ...data, month, allowances: row?.allowances, deductions: row?.deductions });
+    const allowances = row?.allowances ?? t.salaryAllowances ?? 0;
+    const deductions = row?.deductions ?? t.salaryDeductions ?? 0;
+    const data = { teacherName: t.name, staffId: t.staffId, basic, allowances, deductions, lopDays, monthDays, branchId: t.branchId };
+    data.net = payrollNet({ ...data, month });
     await Payroll.updateOne({ schoolId, teacherId: t._id, month }, { $set: data, $setOnInsert: { status: 'DRAFT', createdBy: req.user._id } }, { upsert: true });
     drafted++;
   }
@@ -276,6 +377,8 @@ export const generateTransportInvoices = asyncHandler(async (req, res) => {
   const r = await FeeInvoice.bulkWrite(students.map((st) => ({ updateOne: { filter: { studentId: st._id, routeId: route._id, title },
     update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: fee, ...(dueDate ? { dueDate } : {}), createdBy: req.user._id } }, upsert: true } })));
   const created = r.upsertedCount || 0;
+  const insertedIds = Object.values(r.upsertedIds || {}).map((item) => item?._id || item);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
   res.json({ success: true, message: created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`, data: { created, existing: students.length - created, students: students.length } });
 });
 

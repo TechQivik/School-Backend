@@ -38,6 +38,8 @@ async function linkChildren(user, studentIds, opts = {}) {
     const keep = students.map((st) => st._id);
     await Student.updateMany({ schoolId, parentIds: parent._id, _id: { $nin: keep } }, { $pull: { parentIds: parent._id } });
     if (keep.length) await Student.updateMany({ schoolId, _id: { $in: keep } }, { $addToSet: { parentIds: parent._id } });
+    parent.studentIds = keep;
+    await parent.save();
   } else if (user.role === 'STUDENT') {
     if (students.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
     await Student.updateMany({ schoolId, userId: user._id }, { $unset: { userId: 1 } });

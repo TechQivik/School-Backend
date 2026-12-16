@@ -5,7 +5,7 @@ import Subscription from '../models/Subscription.js';
 import User from '../models/User.js';
 import Branch from '../models/Branch.js';
 import { Student, Teacher, Parent, ClassRoom, Admission } from '../models/academic.models.js';
-import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Notification, InventoryItem } from '../models/ops.models.js';
+import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Mark, DailyActivity, ExtraCurricular, Notification, InventoryItem } from '../models/ops.models.js';
 import { syncExpired, monthlyValue } from '../utils/subscriptions.js';
 import { effectiveMatrix } from '../utils/permissions.js';
 import { groupTotals, sessionPct } from '../utils/attendance.js';
@@ -54,21 +54,75 @@ export const schoolOverview = asyncHandler(async (req, res) => {
   if (req.query.branchId && !mongoose.isValidObjectId(req.query.branchId)) throw new HttpError(400, 'Invalid branchId.');
   const base = { schoolId: req.user.schoolId, ...(req.query.branchId ? { branchId: new mongoose.Types.ObjectId(req.query.branchId) } : {}) };
   const from30 = new Date(Date.now() - 30 * 86400000);
-  const [students, teachers, byClass, fee, att, adm] = await Promise.all([
+  const [students, teachers, byClass, fee, att, adm, academicRows, dailyActivityRows, extraActivityRows] = await Promise.all([
     Student.countDocuments({ ...base, status: 'ACTIVE' }), Teacher.countDocuments(base),
     Student.aggregate([{ $match: { ...base, status: 'ACTIVE' } }, { $group: { _id: '$classId', n: { $sum: 1 } } }, { $lookup: { from: 'classrooms', localField: '_id', foreignField: '_id', as: 'c' } }, { $project: { students: '$n', name: { $arrayElemAt: ['$c.name', 0] }, section: { $arrayElemAt: ['$c.section', 0] }, board: { $arrayElemAt: ['$c.board', 0] } } }, { $sort: { name: 1 } }]),
     FeeInvoice.aggregate([{ $match: base }, { $group: { _id: null, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' } } }]),
     Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: from30 } } }, { $unwind: '$records' }, groupTotals(null)]),
     Admission.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+    Mark.aggregate([
+      { $match: base },
+      { $lookup: { from: Exam.collection.name, localField: 'examId', foreignField: '_id', as: 'exam' } },
+      { $unwind: '$exam' },
+      { $match: { 'exam.published': true } },
+      { $lookup: { from: Student.collection.name, localField: 'studentId', foreignField: '_id', as: 'student' } },
+      { $unwind: '$student' },
+      { $match: { 'student.status': 'ACTIVE' } },
+      { $addFields: { scheduleItem: { $arrayElemAt: [{ $filter: { input: '$exam.schedule', as: 'item', cond: { $eq: ['$$item.subjectId', '$subjectId'] } } }, 0] } } },
+      { $match: { 'scheduleItem.maxMarks': { $gt: 0 } } },
+      { $addFields: {
+        percentage: { $multiply: [{ $divide: ['$marks', '$scheduleItem.maxMarks'] }, 100] },
+        passed: { $gte: ['$marks', { $ifNull: ['$scheduleItem.passMarks', 0] }] },
+      } },
+      { $group: {
+        _id: '$student.classId',
+        averagePercentage: { $avg: '$percentage' },
+        passRate: { $avg: { $cond: ['$passed', 1, 0] } },
+        marksEntered: { $sum: 1 },
+        students: { $addToSet: '$studentId' },
+        exams: { $addToSet: '$examId' },
+      } },
+    ]),
+    DailyActivity.aggregate([{ $match: { ...base, classId: { $ne: null } } }, { $group: { _id: '$classId', entries: { $sum: 1 } } }]),
+    ExtraCurricular.aggregate([{ $match: { ...base, classId: { $ne: null } } }, { $group: { _id: { classId: '$classId', category: '$category' }, entries: { $sum: 1 }, students: { $addToSet: '$studentId' } } }]),
   ]);
   const f = fee[0] || { billed: 0, collected: 0 };
   const attTotal = att[0], total = attTotal?.n || 0;   // marks = people-days; percentage = present sessions / all sessions (forenoon + afternoon)
+  const academicByClass = new Map(academicRows.map((row) => [String(row._id), row]));
+  const activityByClass = new Map();
+  for (const row of dailyActivityRows) activityByClass.set(String(row._id), { dailyActivities: row.entries, achievements: 0, categories: {} });
+  for (const row of extraActivityRows) {
+    const id = String(row._id.classId);
+    const activity = activityByClass.get(id) || { dailyActivities: 0, achievements: 0, categories: {} };
+    activity.achievements += row.entries;
+    activity.categories[row._id.category || 'OTHER'] = row.entries;
+    activityByClass.set(id, activity);
+  }
+  const activityClassIds = [...activityByClass.keys()];
+  const activityClasses = await ClassRoom.find({ _id: { $in: activityClassIds }, ...base }).select('name section').lean();
+  const classLabels = new Map(activityClasses.map((cls) => [String(cls._id), `${cls.name || '?'}-${cls.section || ''}`]));
+  const activitiesByClass = [...activityByClass].map(([id, activity]) => ({
+    label: classLabels.get(id) || 'Unknown class',
+    ...activity,
+  })).sort((a, b) => a.label.localeCompare(b.label));
   res.json({ success: true, data: {
     totals: { students, teachers },
     studentsByClass: byClass.map((r) => ({ label: `${r.name || '?'}-${r.section || ''}`, board: r.board, students: r.students })),
     fees: { billed: f.billed, collected: f.collected, due: f.billed - f.collected, collectionRate: f.billed ? +((f.collected / f.billed) * 100).toFixed(1) : 0 },
     attendanceLast30Days: { marks: total, presentPercentage: sessionPct(attTotal) },
     admissionsByStatus: Object.fromEntries(adm.map((r) => [r._id, r.n])),
+    academicByClass: byClass.map((row) => {
+      const academic = academicByClass.get(String(row._id));
+      return {
+        label: `${row.name || '?'}-${row.section || ''}`,
+        students: row.students,
+        averagePercentage: academic ? +academic.averagePercentage.toFixed(1) : null,
+        passRate: academic ? +(academic.passRate * 100).toFixed(1) : null,
+        marksEntered: academic?.marksEntered || 0,
+        exams: academic?.exams.length || 0,
+      };
+    }),
+    activitiesByClass,
   } });
 });
 

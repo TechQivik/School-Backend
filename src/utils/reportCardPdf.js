@@ -121,7 +121,12 @@ export function buildReportCardPdf({ school, exam, cls, year, cards, outOf, scal
     sigs.forEach((s, i) => {
       const w = (W - 2 * M) / sigs.length, x = M + i * w;
       pdf.line(x + 14, sy, x + w - 14, sy, [148, 163, 184]);
-      pdf.text(x + w / 2, sy + 13, s, { size: 9, color: [71, 85, 105], align: 'center' });
+      if (s.toLowerCase().includes('parent') && c.parentAcknowledgement) {
+        pdf.text(x + w / 2, sy - 7, 'Acknowledged digitally', { size: 8, bold: true, color: [21, 128, 61], align: 'center' });
+        pdf.text(x + w / 2, sy + 13, `${c.parentAcknowledgement.parentName} · ${dd(c.parentAcknowledgement.acknowledgedAt)}`, { size: 8, color: [71, 85, 105], align: 'center' });
+      } else {
+        pdf.text(x + w / 2, sy + 13, s, { size: 9, color: [71, 85, 105], align: 'center' });
+      }
     });
     if (d.footerNote) pdf.text(W / 2, 818, fit(d.footerNote, W - 2 * M, 8.5), { size: 8.5, color: [148, 163, 184], align: 'center' });
     pdf.rect(0, 834, W, 8, { fill: P });
