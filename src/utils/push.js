@@ -1,0 +1,169 @@
+// Phone notifications through Firebase Cloud Messaging (HTTP v1 API).
+//
+// Needs three Cloudflare secrets from the Firebase service-account key file:
+//   FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY
+// Without them nothing is sent and everything else keeps working.
+//
+// How it works: every Notification record (notices, homework, meetings, leave decisions, fee reminders,
+// payment updates, results) is pushed to the right phones ONCE, when it becomes active:
+//   - straight after the request that created it (see pushAfterChanges in app.js), and
+//   - every 15 minutes by the Cloudflare cron (worker.js), for notices with a later "From date".
+// Scheduled notices are not pushed at night (21:00 – 07:00 India time); they go out at 7 AM.
+import DeviceToken from '../models/DeviceToken.js';
+import User from '../models/User.js';
+import { Notification } from '../models/ops.models.js';
+import { Parent, Student } from '../models/academic.models.js';
+import { envValue } from '../ai/provider.js';
+
+const cfg = (k) => envValue(k) || process.env?.[k] || '';
+export const pushConfigured = () => !!(cfg('FIREBASE_PROJECT_ID') && cfg('FIREBASE_CLIENT_EMAIL') && cfg('FIREBASE_PRIVATE_KEY'));
+
+// ---------- Google access token (signed with the service-account key; cached for ~55 minutes)
+let cached = null;
+const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+async function accessToken() {
+  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  // The key may be pasted with "\n" written out (as in the JSON file) or with real line breaks.
+  const pem = cfg('FIREBASE_PRIVATE_KEY').replace(/\\n/g, '\n').replace(/^["']|["']$/g, '');
+  const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/\s+/g, '');
+  if (!body) throw new Error('FIREBASE_PRIVATE_KEY is empty or not a private key.');
+  const key = await crypto.subtle.importKey('pkcs8', Buffer.from(body, 'base64'), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64url(JSON.stringify({
+    iss: cfg('FIREBASE_CLIENT_EMAIL'), scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+  }));
+  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${head}.${claim}`)));
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${head}.${claim}.${sig}`,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) throw new Error(`Firebase sign-in failed: ${d.error_description || d.error || r.status}. Check FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY.`);
+  cached = { token: d.access_token, exp: Date.now() + (d.expires_in || 3600) * 1000 };
+  return cached.token;
+}
+
+const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+
+/** Sends one message to every phone of these users. Returns { sent, failed, devices }. Never throws. */
+export async function sendToUsers(userIds, { title, body = '', data = {} }) {
+  const ids = [...new Set((userIds || []).filter(Boolean).map(String))];
+  if (!ids.length || !pushConfigured()) return { sent: 0, failed: 0, devices: 0, configured: pushConfigured() };
+  const rows = await DeviceToken.find({ userId: { $in: ids } }).select('token').lean();
+  const tokens = [...new Set(rows.map((x) => x.token))];
+  if (!tokens.length) return { sent: 0, failed: 0, devices: 0, configured: true };
+  let auth;
+  try { auth = await accessToken(); } catch (e) { console.error('[push]', e.message); return { sent: 0, failed: tokens.length, devices: tokens.length, configured: true, error: e.message }; }
+  const url = `https://fcm.googleapis.com/v1/projects/${cfg('FIREBASE_PROJECT_ID')}/messages:send`;
+  const strData = Object.fromEntries(Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
+  let sent = 0, failed = 0, lastError = '';
+  const stale = [];
+  // Firebase HTTP v1 sends one phone per call: send 10 at a time.
+  for (let i = 0; i < tokens.length; i += 10) {
+    await Promise.all(tokens.slice(i, i + 10).map(async (token) => {
+      try {
+        const r = await fetch(url, {
+          method: 'POST', headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ message: {
+            token, notification: { title: clip(title, 90), body: clip(body, 240) }, data: strData,
+            android: { priority: 'high', notification: { sound: 'default', default_vibrate_timings: true } },
+          } }),
+        });
+        if (r.ok) { sent++; return; }
+        failed++;
+        const err = await r.json().catch(() => ({}));
+        const code = JSON.stringify(err?.error?.details || []) + (err?.error?.status || '');
+        lastError = err?.error?.message || `HTTP ${r.status}`;
+        // The app was uninstalled or the token expired: forget this phone.
+        if (r.status === 404 || /UNREGISTERED|registration-token-not-registered/i.test(code) || (r.status === 400 && /token/i.test(lastError))) stale.push(token);
+      } catch (e) { failed++; lastError = e.message; }
+    }));
+  }
+  if (stale.length) await DeviceToken.deleteMany({ token: { $in: stale } }).catch(() => {});
+  if (failed) console.error(`[push] ${failed} failed: ${lastError}`);
+  return { sent, failed, devices: tokens.length, configured: true, ...(failed ? { error: lastError } : {}) };
+}
+
+// ---------- who should get a Notification record (same rules as the notice board in the app)
+async function recipientsOf(n) {
+  const school = { schoolId: n.schoolId, isActive: { $ne: false } };
+  const inBranch = (u) => !u.branchId || !n.branchId || String(u.branchId) === String(n.branchId);
+  const byRole = async (roles) => (await User.find({ ...school, role: { $in: roles } }).select('_id branchId').lean()).filter(inBranch).map((u) => u._id);
+  switch (n.audience) {
+    case 'TARGETED': return n.recipientUserIds || [];
+    case 'PARENTS': return byRole(['PARENT']);
+    case 'TEACHERS': return byRole(['TEACHER']);
+    case 'STUDENTS': return byRole(['STUDENT']);
+    case 'CLASS': {
+      if (!n.classId) return [];
+      const students = await Student.find({ schoolId: n.schoolId, classId: n.classId, status: 'ACTIVE' }).select('parentIds userId').lean();
+      const parents = await Parent.find({ schoolId: n.schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) } }).select('userId').lean();
+      return [...parents.map((p) => p.userId), ...students.map((s) => s.userId)];
+    }
+    case 'ALL':
+    default: return byRole(['TEACHER', 'PARENT', 'STUDENT']);
+  }
+}
+
+/** Screen the app opens when the notification is tapped. */
+function screenFor(n) {
+  switch (n.source) {
+    case 'HOMEWORK': return '/m/homework';
+    case 'MEETING': return '/m/meetings';
+    case 'LEAVE_DECISION': return '/m/leaves';
+    case 'FEE_PAYMENT': case 'FEE_DUE': return '/m/fee-invoices';
+    case 'RESULTS': return '/exams/results';
+    default: return `/m/notifications/${n._id}`;
+  }
+}
+
+const istHour = () => (new Date().getUTCHours() + 5.5 + (new Date().getUTCMinutes() / 60)) % 24;
+
+/**
+ * Pushes Notification records that are active now and not sent yet. Only looks at notices whose
+ * start (From date, or creation time) is in the last 36 hours, so old notices are never sent.
+ * Pass { schoolId } to check one school (after a request), or nothing (cron: all schools).
+ */
+export async function deliverDueNotifications(filter = {}) {
+  if (!pushConfigured()) return { pushed: 0, configured: false };
+  const now = new Date(), since = new Date(now.getTime() - 36 * 3600 * 1000);
+  const dayStart = new Date(now.toISOString().slice(0, 10));
+  const due = await Notification.find({
+    ...filter, pushedAt: null,
+    $and: [
+      { $or: [{ fromDate: { $gte: since, $lte: now } }, { fromDate: null, createdAt: { $gte: since } }, { fromDate: { $exists: false }, createdAt: { $gte: since } }] },
+      { $or: [{ toDate: null }, { toDate: { $exists: false } }, { toDate: { $gte: dayStart } }] },
+    ],
+  }).sort({ createdAt: 1 }).limit(30).lean();
+  let pushed = 0;
+  const quiet = istHour() >= 21 || istHour() < 7;
+  for (const n of due) {
+    // Scheduled for later (From date set well after it was created): no pushes at night – wait for 7 AM.
+    const scheduled = n.fromDate && new Date(n.fromDate).getTime() > new Date(n.createdAt).getTime() + 10 * 60 * 1000;
+    if (scheduled && quiet) continue;
+    // Claim it first so two runs never send the same notice twice.
+    const claimed = await Notification.findOneAndUpdate({ _id: n._id, pushedAt: null }, { $set: { pushedAt: now } }, { new: true }).lean();
+    if (!claimed) continue;
+    try {
+      const users = (await recipientsOf(n)).map(String).filter((id) => id !== String(n.createdBy || ''));
+      const r = await sendToUsers(users, { title: n.title, body: n.body || '', data: { url: screenFor(n), notificationId: n._id, source: n.source || 'NOTICE' } });
+      pushed += r.sent;
+    } catch (e) { console.error('[push] notice', String(n._id), e.message); }
+  }
+  return { pushed, checked: due.length, configured: true };
+}
+
+/** Express middleware: after any change made by a school login, send the notices that became due. */
+export function pushAfterChanges(req, res, next) {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId || res.statusCode >= 400 || !pushConfigured()) return;
+      deliverDueNotifications({ schoolId }).catch((e) => console.error('[push]', e.message));
+    });
+  }
+  next();
+}
