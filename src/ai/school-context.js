@@ -5,6 +5,7 @@ import { AcademicYear, Admission, ClassRoom, Student, Subject, Teacher } from '.
 import { Attendance, Event, Exam, FeeInvoice, Homework, InventoryItem, Leave, Mark, Period } from '../models/ops.models.js';
 import { effectiveMatrix } from '../utils/permissions.js';
 import { indiaToday } from './context.js';
+import { sessionsOf } from '../utils/attendance.js';
 
 const safe = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
 const short = (name) => { const p = String(name || '').trim().split(/\s+/).filter(Boolean); return p.length ? `${p[0]}${p.length > 1 ? ' ' + p[p.length - 1][0].toUpperCase() + '.' : ''}` : 'Student'; };
@@ -56,27 +57,28 @@ export async function schoolFacts(req) {
   if (has('STUDENT_ATTENDANCE')) {
     const att = await safe(() => Attendance.find({ ...base, type: 'STUDENT', date: { $gte: start, $lt: end }, classId: { $in: classIds } }).lean(), []);
     const marked = new Set(att.map((a) => String(a.classId)));
-    const absent = [], late = [];
+    const absent = [], late = [];   // late = present for only one session (forenoon or afternoon)
     let present = 0, total = 0;
     for (const a of att) for (const r of a.records || []) {
-      total++;
-      if (['PRESENT', 'LATE', 'HALF_DAY'].includes(r.status)) present++;
+      total += 2;
+      const ss = sessionsOf(r); present += (ss.fn ? 1 : 0) + (ss.an ? 1 : 0);
       const w = who(r.personId); if (!w) continue;
-      if (r.status === 'ABSENT') absent.push(w); else if (r.status === 'LATE') late.push(w);
+      if (!ss.fn && !ss.an) absent.push(w); else if (!ss.fn || !ss.an) late.push({ ...w, session: ss.fn ? 'forenoon only' : 'afternoon only' });
     }
     lists.absentToday = absent.slice(0, 60);
     lists.notMarked = classes.filter((c) => !marked.has(String(c._id))).map((c) => ({ class: className.get(String(c._id)) }));
-    facts.attendance = { classesMarked: marked.size, classesNotMarked: lists.notMarked.length, presentPercent: total ? Math.round((present / total) * 100) : null, absent: absent.length, late: late.length };
+    lists.halfDay = late.slice(0, 40);
+    facts.attendance = { classesMarked: marked.size, classesNotMarked: lists.notMarked.length, presentPercent: total ? Math.round((present / total) * 100) : null, absent: absent.length, presentOneSessionOnly: late.length };
     // absent 3+ of the last 7 school days: early warning
     const week = await safe(() => Attendance.find({ ...base, type: 'STUDENT', date: { $gte: new Date(start.getTime() - 7 * 864e5), $lt: end }, classId: { $in: classIds } }).select('records').lean(), []);
     const cnt = new Map();
-    for (const a of week) for (const r of a.records || []) if (r.status === 'ABSENT') cnt.set(String(r.personId), (cnt.get(String(r.personId)) || 0) + 1);
+    for (const a of week) for (const r of a.records || []) if (!sessionsOf(r).fn && !sessionsOf(r).an) cnt.set(String(r.personId), (cnt.get(String(r.personId)) || 0) + 1);
     lists.oftenAbsent = [...cnt.entries()].filter(([, n]) => n >= 3).map(([id, n]) => ({ ...who(id), days: n })).filter((x) => x.name).slice(0, 20);
   }
   // ---- staff attendance (admin)
   if (isAdmin && has('STAFF_ATTENDANCE')) {
     const att = await safe(() => Attendance.find({ schoolId, type: 'STAFF', date: { $gte: start, $lt: end } }).lean(), []);
-    const ids = att.flatMap((a) => (a.records || []).filter((r) => ['ABSENT', 'LEAVE'].includes(r.status)).map((r) => r.personId));
+    const ids = att.flatMap((a) => (a.records || []).filter((r) => { const ss = sessionsOf(r); return !ss.fn || !ss.an; }).map((r) => r.personId));
     const t = ids.length ? await safe(() => Teacher.find({ schoolId, _id: { $in: ids } }).select('name').lean(), []) : [];
     lists.staffAbsent = t.map((x) => ({ name: short(x.name) }));
     facts.staffAbsent = lists.staffAbsent.length;
