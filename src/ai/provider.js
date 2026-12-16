@@ -13,6 +13,8 @@ let ai = null;
 let envVars = {};
 export const setAiBinding = (binding, env) => { ai = binding || ai || null; if (env && typeof env === 'object') envVars = env; };
 const cfg = (k) => process.env?.[k] || envVars?.[k] || '';
+/** Reads a Cloudflare variable / secret (also used for the Firebase keys in utils/push.js). */
+export const envValue = (k) => cfg(k);
 
 // ---------------------------------------------------------------- Cloudflare Workers AI (free fallback)
 // Cloudflare retired @cf/meta/llama-3.1-8b-instruct on 30 May 2026 – keep these lists up to date:
