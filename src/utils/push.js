@@ -16,7 +16,31 @@ import { Parent, Student } from '../models/academic.models.js';
 import { envValue } from '../ai/provider.js';
 
 const cfg = (k) => envValue(k) || process.env?.[k] || '';
-export const pushConfigured = () => !!(cfg('FIREBASE_PROJECT_ID') && cfg('FIREBASE_CLIENT_EMAIL') && cfg('FIREBASE_PRIVATE_KEY'));
+/**
+ * The Firebase service-account values. Easiest: one secret FIREBASE_SERVICE_ACCOUNT holding the whole JSON key file.
+ * Or three secrets FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY (the key may also be the whole file).
+ */
+function account() {
+  let file = {};
+  for (const k of ['FIREBASE_SERVICE_ACCOUNT', 'FIREBASE_PRIVATE_KEY']) {
+    const v = cfg(k).trim();
+    if (v.startsWith('{')) { try { file = JSON.parse(v); break; } catch { /* not JSON */ } }
+  }
+  const key = file.private_key || cfg('FIREBASE_PRIVATE_KEY');
+  return { projectId: file.project_id || cfg('FIREBASE_PROJECT_ID'), email: file.client_email || cfg('FIREBASE_CLIENT_EMAIL'), key: key.trim().startsWith('{') ? '' : key };
+}
+export const pushConfigured = () => { const a = account(); return !!(a.projectId && a.email && a.key); };
+
+/** The key's base64 body, whatever way it was pasted: with "\n" written out or real line breaks, quotes, a trailing comma … */
+function keyBytes(raw) {
+  const text = String(raw).replace(/\\r/g, '').replace(/\\n/g, '\n');
+  if (/BEGIN RSA PRIVATE KEY/.test(text)) throw new Error('FIREBASE_PRIVATE_KEY is in an old format. Use the key from Firebase → Project settings → Service accounts → Generate new private key.');
+  const m = text.match(/-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/);
+  if (!m) throw new Error('FIREBASE_PRIVATE_KEY is incomplete: it must contain both -----BEGIN PRIVATE KEY----- and -----END PRIVATE KEY-----. Paste it again (or use FIREBASE_SERVICE_ACCOUNT with the whole file).');
+  const body = m[1].replace(/[^A-Za-z0-9+/=]/g, '');
+  if (body.length < 1000) throw new Error('FIREBASE_PRIVATE_KEY looks cut short. Copy the whole key again.');
+  return Buffer.from(body, 'base64');
+}
 
 // ---------- Google access token (signed with the service-account key; cached for ~55 minutes)
 let cached = null;
@@ -31,15 +55,17 @@ async function accessToken() {
 }
 
 async function signIn() {
-  // The key may be pasted with "\n" written out (as in the JSON file) or with real line breaks.
-  const pem = cfg('FIREBASE_PRIVATE_KEY').replace(/\\n/g, '\n').replace(/^["']|["']$/g, '');
-  const body = pem.replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/\s+/g, '');
-  if (!body) throw new Error('FIREBASE_PRIVATE_KEY is empty or not a private key.');
-  const key = await crypto.subtle.importKey('pkcs8', Buffer.from(body, 'base64'), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const acc = account();
+  let key;
+  try {
+    key = await crypto.subtle.importKey('pkcs8', keyBytes(acc.key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  } catch (e) {
+    throw new Error(/FIREBASE_PRIVATE_KEY/.test(e.message) ? e.message : 'FIREBASE_PRIVATE_KEY could not be read. Copy it again from the key file (or use FIREBASE_SERVICE_ACCOUNT with the whole file).');
+  }
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64url(JSON.stringify({
-    iss: cfg('FIREBASE_CLIENT_EMAIL'), scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    iss: acc.email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
     aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
   }));
   const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${head}.${claim}`)));
@@ -64,7 +90,7 @@ export async function sendToUsers(userIds, { title, body = '', data = {} }) {
   if (!tokens.length) return { sent: 0, failed: 0, devices: 0, configured: true };
   let auth;
   try { auth = await accessToken(); } catch (e) { console.error('[push]', e.message); return { sent: 0, failed: tokens.length, devices: tokens.length, configured: true, error: e.message }; }
-  const url = `https://fcm.googleapis.com/v1/projects/${cfg('FIREBASE_PROJECT_ID')}/messages:send`;
+  const url = `https://fcm.googleapis.com/v1/projects/${account().projectId}/messages:send`;
   const strData = Object.fromEntries(Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
   let sent = 0, failed = 0, lastError = '';
   const stale = [];
@@ -177,3 +203,6 @@ export function pushAfterChanges(req, res, next) {
   }
   next();
 }
+
+/** Tests only: forget the cached Google sign-in. */
+export function resetPushAuth() { cached = null; }
