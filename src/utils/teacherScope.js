@@ -2,9 +2,49 @@
 import { ClassRoom, Subject, Teacher } from '../models/academic.models.js';
 import User from '../models/User.js';
 
+const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const sameEmail = (email) => ({ $regex: `^\\s*${esc(String(email).trim())}\\s*$`, $options: 'i' });
+
+/**
+ * The Teacher record of the signed-in teacher. Linked by Teacher.userId; if that link is missing (teacher record
+ * added after the login, or the email was typed differently), it is found by email (any capitals) and linked now.
+ */
 export async function teacherProfile(req) {
   if (req._teacherProfile !== undefined) return req._teacherProfile;
-  return (req._teacherProfile = await Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id name branchId').lean());
+  const schoolId = req.user.schoolId;
+  let t = await Teacher.findOne({ schoolId, userId: req.user._id }).select('_id name branchId email').lean();
+  if (!t && req.user.email) {
+    t = await Teacher.findOne({ schoolId, email: sameEmail(req.user.email), userId: { $in: [null, undefined] } }).select('_id name branchId email').lean();
+    if (t) await Teacher.updateOne({ _id: t._id, schoolId }, { $set: { userId: req.user._id } });
+  }
+  return (req._teacherProfile = t || null);
+}
+
+/**
+ * Teacher record id -> app login, for every given teacher. Uses Teacher.userId, else an active TEACHER login of the
+ * school with the same email (any capitals) – and links it for next time.
+ */
+export async function teacherLogins(schoolId, teacherIds) {
+  const ids = [...new Set((teacherIds || []).filter(Boolean).map(String))];
+  if (!ids.length) return new Map();
+  const teachers = await Teacher.find({ schoolId, _id: { $in: ids } }).select('name email userId').lean();
+  const out = new Map();
+  const needEmail = [];
+  for (const t of teachers) {
+    if (t.userId) out.set(String(t._id), { teacherId: t._id, userId: t.userId, name: t.name });
+    else if (t.email) needEmail.push(t);
+  }
+  if (needEmail.length) {
+    const users = await User.find({ schoolId, role: 'TEACHER', isActive: { $ne: false } }).select('email name').lean();
+    const byEmail = new Map(users.map((u) => [String(u.email || '').trim().toLowerCase(), u]));
+    for (const t of needEmail) {
+      const u = byEmail.get(String(t.email).trim().toLowerCase());
+      if (!u) continue;
+      out.set(String(t._id), { teacherId: t._id, userId: u._id, name: t.name });
+      await Teacher.updateOne({ _id: t._id, schoolId, userId: { $in: [null, undefined] } }, { $set: { userId: u._id } });
+    }
+  }
+  return out;
 }
 
 /** Class ids (strings) the signed-in teacher may see. School Admin: null = every class. */
