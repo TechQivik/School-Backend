@@ -274,9 +274,9 @@ router.post('/ai-learn/class/suggest', ...learnStaff, LEARN.suggest);
 router.put('/ai-learn/class/note', ...learnStaff, LEARN.saveNote);
 router.post('/ai-learn/teacher-ask', ...learnStaff, LEARN.teacherAsk);
 
-// Parent ↔ teacher chat (plan module CHAT). School Admin can read chats (no sending).
+// Parent ↔ teacher chat (plan module CHAT). Parents can also message the School office; the School Admin replies there and can read all chats.
 const chatView = [authorize(...ALL), requireModule('CHAT'), gate('view', ALL, 'CHAT')];
-const chatWrite = [authorize('PARENT', 'TEACHER'), requireModule('CHAT'), gate('create', ALL, 'CHAT')];
+const chatWrite = [authorize('PARENT', 'TEACHER', 'SCHOOL_ADMIN'), requireModule('CHAT'), gate('create', ALL, 'CHAT')];
 router.get('/chat/contacts', ...chatView, CHAT.contacts);
 router.get('/chat/threads', ...chatView, CHAT.threads);
 router.get('/chat/unread', ...chatView, CHAT.unread);
