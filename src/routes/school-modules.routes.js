@@ -13,6 +13,8 @@ import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
+import * as LEARN from '../ai/learn.controller.js';
+import * as CHAT from '../modules/chat.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -258,6 +260,30 @@ router.get('/ai/weekly-report', ...aiGate, AI.weeklyReport);
 router.post('/ai/teacher-tool', ...aiGate, AI.teacherTool);
 router.get('/ai/school-brief', ...aiGate, AI.schoolBrief);
 router.post('/ai/parent-tool', ...aiGate, AI.parentTool);
+
+// AI Learning: a daily AI lesson per grade and language (plan module AI_ASSISTANT).
+router.get('/ai-learn/today', ...aiGate, LEARN.today);
+router.post('/ai-learn/explain', ...aiGate, LEARN.explain);
+router.post('/ai-learn/ask', ...aiGate, LEARN.ask);
+router.post('/ai-learn/answers', ...aiGate, LEARN.submitAnswers);
+router.get('/ai-learn/summary', ...aiGate, LEARN.summary);
+const learnStaff = [authorize(...T), requireModule('AI_ASSISTANT'), gate('create', T, 'AI_ASSISTANT')];
+router.get('/ai-learn/classes', ...learnStaff, LEARN.myClasses);
+router.get('/ai-learn/class', ...learnStaff, LEARN.classView);
+router.post('/ai-learn/class/suggest', ...learnStaff, LEARN.suggest);
+router.put('/ai-learn/class/note', ...learnStaff, LEARN.saveNote);
+router.post('/ai-learn/teacher-ask', ...learnStaff, LEARN.teacherAsk);
+
+// Parent ↔ teacher chat (plan module CHAT). School Admin can read chats (no sending).
+const chatView = [authorize(...ALL), requireModule('CHAT'), gate('view', ALL, 'CHAT')];
+const chatWrite = [authorize('PARENT', 'TEACHER'), requireModule('CHAT'), gate('create', ALL, 'CHAT')];
+router.get('/chat/contacts', ...chatView, CHAT.contacts);
+router.get('/chat/threads', ...chatView, CHAT.threads);
+router.get('/chat/unread', ...chatView, CHAT.unread);
+router.post('/chat/threads', ...chatWrite, CHAT.openThread);
+router.get('/chat/threads/:id/messages', ...chatView, CHAT.messages);
+router.post('/chat/threads/:id/messages', ...chatWrite, CHAT.send);
+router.post('/chat/assist', ...chatWrite, CHAT.assist);
 // Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
 router.post('/games/score', authorize(...ALL), GM.saveScore);
 router.get('/games/leaderboard', authorize(...ALL), GM.leaderboard);
