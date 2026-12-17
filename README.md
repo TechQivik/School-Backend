@@ -102,4 +102,4 @@ The Express app runs on Workers through `src/worker.js` (Cloudflare's `httpServe
 5. Push to `main`. Check `https://school-backend.<your-subdomain>.workers.dev/api/v1/health`.
 
 Local Workers test: create `.dev.vars` with `MONGODB_URI=...` and `JWT_SECRET=...`, then `npm run cf:dev`.
-Never commit `.env` or `.dev.vars`..
+Never commit `.env` or `.dev.vars`.
