@@ -18,7 +18,7 @@ const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, m
 const SAFETY = 'Rules: be kind, simple and age-appropriate. Never give medical, psychological, legal or disciplinary judgements; suggest talking to the class teacher or school office instead. Never invent marks, fees, dates or names. Politely decline anything unsafe or unrelated to school and learning.';
  
 /** Daily limits per user and per school. Throws 429 when used up. */
-async function checkLimit(req) {
+export async function checkLimit(req) {
   const { day } = indiaToday();
   const [mine, school] = await Promise.all([
     AiUsage.find({ userId: req.user._id, day }).lean(),
@@ -29,7 +29,7 @@ async function checkLimit(req) {
   if (school.reduce((a, r) => a + (r.count || 0), 0) >= SCHOOL_LIMIT()) throw new HttpError(429, 'Your school has reached today’s AI limit. Please try again tomorrow.');
   return used;
 }
-async function record(req, feature) {
+export async function record(req, feature) {
   const { day } = indiaToday();
   await AiUsage.updateOne({ userId: req.user._id, day, feature }, { $inc: { count: 1 }, $setOnInsert: { schoolId: req.user.schoolId, role: req.user.role } }, { upsert: true });
 }
