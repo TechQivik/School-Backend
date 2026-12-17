@@ -21,6 +21,7 @@ import * as G from '../controllers/groups.controller.js';
 import * as CE from '../controllers/certificate.controller.js';
 import * as QB from '../modules/questionbank.controller.js';
 import * as GM from '../games/games.controller.js';
+import * as FB from '../modules/feedback.controller.js';
 import DeviceToken from '../models/DeviceToken.js';
 import { pushConfigured, sendToUsers } from '../utils/push.js';
 import * as RCD from '../modules/reportcard.controller.js';
@@ -29,10 +30,13 @@ import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import Module from '../models/Module.js';
 import Branch from '../models/Branch.js';
+import User from '../models/User.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+const feedbackWriters = ['PARENT', 'STUDENT', 'TEACHER'];
+registerDefaults('FEEDBACK', { readRoles: ALL, createRoles: feedbackWriters, editRoles: ADMIN, deleteRoles: [] });
 const CERTIFICATE_LIMIT = 4 * 1024 * 1024;
 const teacherFields = ['name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'];
 
@@ -216,7 +220,11 @@ const attModule = (req) => ((req.body?.type || req.query?.type) === 'STAFF' ? 'S
 router.get('/attendance', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSheet);
 router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('create', T, attModule(req))(req, res, next), C.markAttendance);
 router.get('/attendance/summary', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSummary);
-router.patch('/leaves/:id/decision', authorize(...ADMIN), requireModule('LEAVE'), gate('edit', ADMIN, 'LEAVE'), C.decideLeave);
+router.get('/feedback', authorize(...ALL), requireModule('FEEDBACK'), gate('view', ALL, 'FEEDBACK'), FB.listFeedback);
+router.post('/feedback', authorize(...feedbackWriters), requireModule('FEEDBACK'), gate('create', feedbackWriters, 'FEEDBACK'), FB.submitFeedback);
+router.patch('/feedback/:id/review', authorize(...ADMIN), requireModule('FEEDBACK'), gate('edit', ADMIN, 'FEEDBACK'), FB.reviewFeedback);
+const leaveDecisionRoles = [...ADMIN, 'TEACHER'];
+router.patch('/leaves/:id/decision', authorize(...leaveDecisionRoles), requireModule('LEAVE'), gate('edit', leaveDecisionRoles, 'LEAVE'), C.decideLeave);
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
 router.post('/marks', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'MARKS'), EX.enterMarks);
@@ -335,6 +343,9 @@ const homeworkAfterUpdate = syncHomeworkNotification;
 async function leaveBeforeCreate(req, data) {
   data.status = 'PENDING';
   if (!['STUDENT', 'STAFF'].includes(data.applicantType)) throw new HttpError(400, 'Choose Student or Staff.');
+  if (!['LEAVE', 'OD', 'PERMISSION'].includes(data.leaveType || 'LEAVE')) throw new HttpError(400, 'Choose Leave, OD, or Permission.');
+  data.leaveType ||= 'LEAVE';
+  if (data.leaveType === 'PERMISSION' && data.applicantType !== 'STAFF') throw new HttpError(400, 'Permission requests are available to staff only.');
   if (req.user.role === 'TEACHER' && data.applicantType !== 'STAFF') throw new HttpError(403, 'Teachers can request leave only for themselves.');
   if (req.user.role === 'TEACHER') {
     const ownTeacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
@@ -376,7 +387,17 @@ async function leaveBeforeCreate(req, data) {
 async function leaveReadExtra(req) {
   if (req.user.role !== 'TEACHER') return null;
   const teacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
-  return { applicantType: 'STAFF', applicantId: teacher?._id || null };
+  if (!teacher) return { applicantId: null };
+  const subjectClassIds = await A.Subject.distinct('classId', { schoolId: req.user.schoolId, teacherId: teacher._id });
+  const [classes, login] = await Promise.all([
+    A.ClassRoom.find({ schoolId: req.user.schoolId, $or: [{ classTeacherId: teacher._id }, { _id: { $in: subjectClassIds } }] }).distinct('_id'),
+    User.findById(req.user._id).select('classIds').lean(),
+  ]);
+  const assignedClasses = [...new Set([...classes, ...(login?.classIds || [])].map(String))];
+  return { $or: [
+    { applicantType: 'STAFF', applicantId: teacher._id },
+    { applicantType: 'STUDENT', classId: { $in: assignedClasses } },
+  ] };
 }
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.
@@ -783,7 +804,7 @@ const defs = [
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, readExtra: leaveReadExtra }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, readExtra: leaveReadExtra }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'classIds', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate, decorateItems: examsForViewer }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'classIds', 'academicYearId', 'components'), { beforeCreate: feeStructureBeforeCreate, beforeUpdate: feeStructureBeforeUpdate }],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {

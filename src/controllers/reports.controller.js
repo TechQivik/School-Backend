@@ -5,7 +5,7 @@ import Subscription from '../models/Subscription.js';
 import User from '../models/User.js';
 import Branch from '../models/Branch.js';
 import { Student, Teacher, Parent, ClassRoom, Admission } from '../models/academic.models.js';
-import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Mark, DailyActivity, ExtraCurricular, Notification, InventoryItem } from '../models/ops.models.js';
+import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Mark, DailyActivity, ExtraCurricular, Notification, InventoryItem, Feedback } from '../models/ops.models.js';
 import { syncExpired, monthlyValue } from '../utils/subscriptions.js';
 import { effectiveMatrix } from '../utils/permissions.js';
 import { groupTotals, sessionPct } from '../utils/attendance.js';
@@ -54,10 +54,13 @@ export const schoolOverview = asyncHandler(async (req, res) => {
   if (req.query.branchId && !mongoose.isValidObjectId(req.query.branchId)) throw new HttpError(400, 'Invalid branchId.');
   const base = { schoolId: req.user.schoolId, ...(req.query.branchId ? { branchId: new mongoose.Types.ObjectId(req.query.branchId) } : {}) };
   const from30 = new Date(Date.now() - 30 * 86400000);
-  const [students, teachers, byClass, fee, att, adm, academicRows, dailyActivityRows, extraActivityRows] = await Promise.all([
+  const [students, teachers, byClass, fee, feeClassRows, feedbackClassRows, feedbackCategoryRows, att, adm, academicRows, dailyActivityRows, extraActivityRows] = await Promise.all([
     Student.countDocuments({ ...base, status: 'ACTIVE' }), Teacher.countDocuments(base),
     Student.aggregate([{ $match: { ...base, status: 'ACTIVE' } }, { $group: { _id: '$classId', n: { $sum: 1 } } }, { $lookup: { from: 'classrooms', localField: '_id', foreignField: '_id', as: 'c' } }, { $project: { students: '$n', name: { $arrayElemAt: ['$c.name', 0] }, section: { $arrayElemAt: ['$c.section', 0] }, board: { $arrayElemAt: ['$c.board', 0] } } }, { $sort: { name: 1 } }]),
     FeeInvoice.aggregate([{ $match: base }, { $group: { _id: null, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' } } }]),
+    FeeInvoice.aggregate([{ $match: { ...base, classId: { $ne: null } } }, { $group: { _id: { classId: '$classId', category: '$category' }, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' }, invoices: { $sum: 1 } } }, { $sort: { '_id.classId': 1, '_id.category': 1 } }]),
+    Feedback.aggregate([{ $match: base }, { $group: { _id: '$classId', count: { $sum: 1 }, averageRating: { $avg: '$rating' }, open: { $sum: { $cond: [{ $eq: ['$status', 'OPEN'] }, 1, 0] } } } }]),
+    Feedback.aggregate([{ $match: base }, { $group: { _id: '$category', count: { $sum: 1 }, averageRating: { $avg: '$rating' }, open: { $sum: { $cond: [{ $eq: ['$status', 'OPEN'] }, 1, 0] } } } }, { $sort: { count: -1, _id: 1 } }]),
     Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: from30 } } }, { $unwind: '$records' }, groupTotals(null)]),
     Admission.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
     Mark.aggregate([
@@ -99,16 +102,42 @@ export const schoolOverview = asyncHandler(async (req, res) => {
     activityByClass.set(id, activity);
   }
   const activityClassIds = [...activityByClass.keys()];
-  const activityClasses = await ClassRoom.find({ _id: { $in: activityClassIds }, ...base }).select('name section').lean();
-  const classLabels = new Map(activityClasses.map((cls) => [String(cls._id), `${cls.name || '?'}-${cls.section || ''}`]));
+  const feeClassIds = [...new Set(feeClassRows.map((row) => String(row._id.classId)))];
+  const feedbackClassIds = [...new Set(feedbackClassRows.filter((row) => row._id).map((row) => String(row._id)))];
+  const reportClassIds = [...new Set([...activityClassIds, ...feeClassIds, ...feedbackClassIds])];
+  const reportClasses = await ClassRoom.find({ _id: { $in: reportClassIds }, ...base }).select('name section').lean();
+  const classLabels = new Map(reportClasses.map((cls) => [String(cls._id), `${cls.name || '?'}-${cls.section || ''}`]));
   const activitiesByClass = [...activityByClass].map(([id, activity]) => ({
     label: classLabels.get(id) || 'Unknown class',
     ...activity,
   })).sort((a, b) => a.label.localeCompare(b.label));
+  const feesByClass = feeClassRows.map((row) => ({
+    label: classLabels.get(String(row._id.classId)) || 'Unknown class',
+    category: row._id.category || 'FEES',
+    billed: row.billed,
+    collected: row.collected,
+    due: row.billed - row.collected,
+    invoices: row.invoices,
+  }));
+  const feedbackByClass = feedbackClassRows.map((row) => ({
+    label: row._id ? classLabels.get(String(row._id)) || 'Unknown class' : 'School-wide',
+    count: row.count,
+    averageRating: +row.averageRating.toFixed(1),
+    open: row.open,
+  }));
+  const feedbackByCategory = feedbackCategoryRows.map((row) => ({
+    category: row._id,
+    count: row.count,
+    averageRating: +row.averageRating.toFixed(1),
+    open: row.open,
+  }));
   res.json({ success: true, data: {
     totals: { students, teachers },
     studentsByClass: byClass.map((r) => ({ label: `${r.name || '?'}-${r.section || ''}`, board: r.board, students: r.students })),
     fees: { billed: f.billed, collected: f.collected, due: f.billed - f.collected, collectionRate: f.billed ? +((f.collected / f.billed) * 100).toFixed(1) : 0 },
+    feesByClass,
+    feedbackByClass,
+    feedbackByCategory,
     attendanceLast30Days: { marks: total, presentPercentage: sessionPct(attTotal) },
     admissionsByStatus: Object.fromEntries(adm.map((r) => [r._id, r.n])),
     academicByClass: byClass.map((row) => {

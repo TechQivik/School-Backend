@@ -34,8 +34,7 @@ export default {
     // One shared instance. locationHint 'apac' places it near the MongoDB Atlas Mumbai cluster.
     return server(env).fetch(request);
   },
-  // Cron (wrangler.jsonc "triggers"): every 15 minutes send phone notifications whose From date has come
-  // (fee due reminders, scheduled notices). Does nothing until the Firebase secrets are added.
+  // Cron runs each minute for five-minute timetable reminders and due phone notifications.
   scheduled(_event, env, ctx) {
     setAiBinding(env.AI, env);
     ctx.waitUntil(server(env).fetch('https://internal/api/v1/internal/push-due', { method: 'POST', headers: { 'x-internal-cron': '1' } })

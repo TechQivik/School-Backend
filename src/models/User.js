@@ -8,6 +8,7 @@ const userSchema = new mongoose.Schema({
   role: { type: String, enum: ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], required: true },
   schoolId: { type: mongoose.Schema.Types.ObjectId, ref: 'School', default: null, index: true },
   branchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null, index: true },
+  classIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ClassRoom' }],
   isActive: { type: Boolean, default: true },
   lastLoginAt: { type: Date, default: null },
 }, { timestamps: true });

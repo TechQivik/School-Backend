@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import User from '../models/User.js';
-import { ClassRoom, Parent, Student } from '../models/academic.models.js';
+import { ClassRoom, Parent, Student, Teacher } from '../models/academic.models.js';
 import Branch from '../models/Branch.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -13,6 +13,16 @@ async function schoolStudents(schoolId, ids) {
   const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter(isId);
   if (!list.length) return [];
   return Student.find({ schoolId, _id: { $in: list } }).select('_id name').lean();
+}
+
+async function schoolClasses(schoolId, branchId, ids) {
+  if (!Array.isArray(ids)) throw new HttpError(400, 'classIds must be an array.');
+  const list = [...new Set(ids.map(String))];
+  if (list.some((id) => !isId(id))) throw new HttpError(400, 'One or more selected classes are invalid.');
+  if (!list.length) return [];
+  const classes = await ClassRoom.find({ schoolId, branchId, _id: { $in: list } }).select('_id').lean();
+  if (classes.length !== list.length) throw new HttpError(400, 'Select classes from the chosen branch.');
+  return classes.map((cls) => cls._id);
 }
 
 /** The Parent record behind a PARENT login; links an existing record with the same email, or creates one. */
@@ -74,7 +84,9 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
   if (!['TEACHER', 'PARENT', 'STUDENT'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT or STUDENT.');
   if (!name || !email || !password || String(password).length < 10) throw new HttpError(400, 'name, email and a 10+ char password are required.');
   if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
-  const u = await User.create({ name, email, password, role, schoolId: req.user.schoolId, branchId: branchId || req.user.branchId });
+  const selectedBranchId = branchId || req.user.branchId;
+  const classIds = role === 'TEACHER' ? await schoolClasses(req.user.schoolId, selectedBranchId, req.body?.classIds || []) : [];
+  const u = await User.create({ name, email, password, role, schoolId: req.user.schoolId, branchId: selectedBranchId, classIds });
   let children = [];
   try {
     if (role === 'PARENT' || (role === 'STUDENT' && studentIds?.length)) children = await linkChildren(u, studentIds, { phone });
@@ -82,11 +94,12 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
     await User.deleteOne({ _id: u._id }); // don't leave a half-created login behind
     throw err;
   }
+  if (role === 'TEACHER') await Teacher.updateOne({ schoolId: u.schoolId, email: u.email, userId: { $in: [null, undefined] } }, { $set: { userId: u._id } });
   res.status(201).json({ success: true, data: { user: { id: u._id, name: u.name, email: u.email, role: u.role }, children } });
 });
 
 export const listSchoolUsers = asyncHandler(async (req, res) => {
-  const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId isActive lastLoginAt').lean();
+  const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId classIds isActive lastLoginAt').populate('classIds', 'name section').lean();
   const kids = await childrenByUser(req.user.schoolId, items);
   res.json({ success: true, data: { items: items.map((u) => (u.role === 'PARENT' || u.role === 'STUDENT' ? { ...u, children: kids.get(String(u._id)) || [] } : u)) } });
 });
@@ -123,7 +136,7 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
   if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
   const u = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }).select('+password');
   if (!u) throw new HttpError(404, 'User not found.');
-  const { name, email, isActive, branchId, newPassword } = req.body || {};
+  const { name, email, isActive, branchId, newPassword, classIds } = req.body || {};
   if (name !== undefined) { if (!String(name).trim()) throw new HttpError(400, 'Name cannot be empty.'); u.name = String(name).trim(); }
   if (email !== undefined && String(email).toLowerCase().trim() !== u.email) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Invalid email.');
@@ -132,9 +145,13 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
   }
   if (isActive !== undefined) u.isActive = !!isActive;
   if (branchId) { if (!isId(branchId) || !(await Branch.exists({ _id: branchId, schoolId: req.user.schoolId }))) throw new HttpError(400, 'Branch not found in your school.'); u.branchId = branchId; }
+  if (classIds !== undefined) {
+    if (u.role !== 'TEACHER') throw new HttpError(400, 'Classes can only be assigned to teacher logins.');
+    u.classIds = await schoolClasses(req.user.schoolId, u.branchId, classIds);
+  }
   if (newPassword) { if (String(newPassword).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.'); u.password = newPassword; }
   await u.save();
-  res.json({ success: true, data: { user: { _id: u._id, id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, branchId: u.branchId } } });
+  res.json({ success: true, data: { user: { _id: u._id, id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, branchId: u.branchId, classIds: u.classIds } } });
 });
 
 // Delete a login. Parent/student records stay, but are unlinked from the removed login.
@@ -145,6 +162,7 @@ export const deleteSchoolUser = asyncHandler(async (req, res) => {
   await Promise.all([
     Parent.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),
     Student.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),
+    Teacher.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),
   ]);
   res.json({ success: true, message: 'User deleted.' });
 });

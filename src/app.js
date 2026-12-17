@@ -11,6 +11,7 @@ import subscriptionRoutes from './routes/subscription.routes.js';
 import branchRoutes from './routes/branch.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import { deliverDueNotifications, pushAfterChanges } from './utils/push.js';
+import { createUpcomingPeriodReminders } from './utils/timetableNotifications.js';
 import schoolModuleRoutes from './routes/school-modules.routes.js';
 import { notFound, errorHandler } from './middleware/error.middleware.js';
 import connectDB from './config/db.js';
@@ -68,7 +69,11 @@ app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterC
 // Called only by the Cloudflare cron (worker.js blocks this path from the internet): sends notices whose From date has come.
 app.post('/api/v1/internal/push-due', async (req, res) => {
   if (req.headers['x-internal-cron'] !== '1') return res.status(404).json({ success: false, message: 'Not found.' });
-  try { res.json({ success: true, data: await deliverDueNotifications() }); } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+  try {
+    const reminders = await createUpcomingPeriodReminders();
+    const delivery = await deliverDueNotifications();
+    res.json({ success: true, data: { reminders, delivery } });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 app.use(notFound);
 app.use(errorHandler);

@@ -8,7 +8,7 @@ export const MODULES = [
   'TRANSPORT', 'PAYROLL', 'INVENTORY', 'EVENTS',
   'CERTIFICATES', 'PORTFOLIO', 'ONLINE_ADMISSION',
   'MEETINGS', 'REPORTS', 'WEBSITE', 'MULTI_BRANCH',
-  'AI_ASSISTANT', 'EXTRA_CURRICULAR',
+  'AI_ASSISTANT', 'EXTRA_CURRICULAR', 'FEEDBACK',
 ];
 
 // Boards supported platform-wide.
@@ -21,6 +21,7 @@ export const INCLUDED_WITH = {
   CLASSES: 'STUDENTS',
   MARKS: 'EXAMS',
   QUESTION_PAPERS: 'EXAMS',
+  FEEDBACK: 'REPORTS',
 };
 
 // Settings saved before an included child had its own row follow its parent's permissions.

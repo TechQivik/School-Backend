@@ -17,6 +17,7 @@ export const DailyActivity = tenantModel('DailyActivity', { classId: oid('ClassR
 
 export const Leave = tenantModel('Leave', {
   applicantType: { type: String, enum: ['STUDENT', 'STAFF'], required: true }, applicantId: { type: Object, required: true },
+  leaveType: { type: String, enum: ['LEAVE', 'OD', 'PERMISSION'], default: 'LEAVE' },
   applicantName: String, classId: oid('ClassRoom'), academicYearId: oid('AcademicYear'), // filled by the server from the chosen student / staff
   fromDate: { type: Date, required: true }, toDate: { type: Date, required: true }, reason: String,
   status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' }, decidedBy: oid('User'),
@@ -63,8 +64,23 @@ export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { 
 export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS', 'TARGETED'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
   fromDate: Date, toDate: Date,      // shown / pushed to parents, teachers and students only between these dates (blank = always)
   recipientUserIds: [oid('User')],
+  reminderKey: String,
   source: String,
-  pushedAt: Date });                   // source e.g. MEETING; pushedAt = when it was sent to phones (Firebase), empty = not sent yet
+  pushedAt: Date }, [[{ schoolId: 1, reminderKey: 1 }, { unique: true, partialFilterExpression: { reminderKey: { $type: 'string' } } }]]); // pushedAt = when sent to phones
+export const Feedback = tenantModel('Feedback', {
+  reporterUserId: oid('User', { required: true }),
+  reporterRole: { type: String, enum: ['PARENT', 'STUDENT', 'TEACHER'], required: true },
+  studentId: oid('Student'),
+  classId: oid('ClassRoom'),
+  category: { type: String, enum: ['ACADEMIC', 'TEACHING', 'FACILITIES', 'TRANSPORT', 'OTHER'], required: true },
+  rating: { type: Number, min: 1, max: 5, required: true },
+  subject: { type: String, required: true, trim: true, maxlength: 120 },
+  message: { type: String, required: true, trim: true, maxlength: 2000 },
+  status: { type: String, enum: ['OPEN', 'REVIEWED', 'RESOLVED'], default: 'OPEN' },
+  adminReply: { type: String, trim: true, maxlength: 2000 },
+  reviewedBy: oid('User'),
+  reviewedAt: Date,
+});
 export const ChatMessage = tenantModel('ChatMessage', { fromUserId: oid('User', { required: true }), toUserId: oid('User', { required: true }), text: { type: String, required: true } });
 export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'], default: 'ALL' }, notificationId: oid('Notification') });
 

@@ -1,4 +1,4 @@
-import { Student, Teacher, Parent, Admission, ClassRoom } from '../models/academic.models.js';
+import { Student, Teacher, Parent, Admission, ClassRoom, Subject } from '../models/academic.models.js';
 import { Attendance, Leave, Homework, Exam, Mark, FeeStructure, FeeInvoice, Payroll, InventoryItem, TransportRoute, Notification } from '../models/ops.models.js';
 import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
@@ -13,6 +13,7 @@ import { gradeFor, percentage } from '../utils/grading.js';
 import { isFamily, loadFamily, ownsStudent } from '../utils/family.js';
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
+import User from '../models/User.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
@@ -69,24 +70,51 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
 export const decideLeave = asyncHandler(async (req, res) => {
   const { status } = req.body || {};
   if (!['APPROVED', 'REJECTED'].includes(status)) throw new HttpError(400, 'status must be APPROVED or REJECTED.');
-  const leave = await Leave.findOneAndUpdate({ _id: req.params.id, ...branchFilter(req), status: 'PENDING' }, { status, decidedBy: req.user._id }, { new: true });
-  if (!leave) throw new HttpError(404, 'Pending leave not found.');
+  const pending = await Leave.findOne({ _id: req.params.id, ...branchFilter(req), status: 'PENDING' });
+  if (!pending) throw new HttpError(404, 'Pending leave not found.');
+  let assignedClassIds = [];
+  if (req.user.role === 'TEACHER') {
+    if (pending.applicantType !== 'STUDENT' || !pending.classId) throw new HttpError(403, 'Teachers can decide student leave requests for their assigned classes only.');
+    const [teacher, login] = await Promise.all([
+      Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean(),
+      User.findById(req.user._id).select('classIds').lean(),
+    ]);
+    if (!teacher) throw new HttpError(403, 'Your teacher profile is not linked to this login.');
+    const subjectClassIds = await Subject.distinct('classId', { schoolId: req.user.schoolId, teacherId: teacher._id });
+    const classTeacherIds = await ClassRoom.find({ schoolId: req.user.schoolId, $or: [{ classTeacherId: teacher._id }, { _id: { $in: subjectClassIds } }] }).distinct('_id');
+    assignedClassIds = [...new Set([...classTeacherIds, ...(login?.classIds || [])].map(String))];
+    if (!assignedClassIds.some((id) => String(id) === String(pending.classId))) throw new HttpError(403, 'You can decide student leave only for your assigned classes.');
+  }
+  const leave = await Leave.findOneAndUpdate({ _id: pending._id, ...branchFilter(req), status: 'PENDING' }, { status, decidedBy: req.user._id }, { new: true });
+  if (!leave) throw new HttpError(409, 'This leave request was already decided.');
   let recipientUserIds = [];
   if (leave.applicantType === 'STUDENT') {
     const student = await Student.findOne({ _id: leave.applicantId, schoolId: req.user.schoolId }).select('userId parentIds').lean();
     if (student) {
       const parents = await Parent.find({ _id: { $in: student.parentIds || [] }, schoolId: req.user.schoolId }).select('userId').lean();
-      recipientUserIds = [...parents.map((parent) => parent.userId), student.userId].filter(Boolean);
+      recipientUserIds.push(...parents.map((parent) => parent.userId), student.userId);
+    }
+    const schoolClass = await ClassRoom.findOne({ _id: leave.classId, schoolId: req.user.schoolId }).select('classTeacherId').lean();
+    const subjectTeacherIds = schoolClass ? await Subject.distinct('teacherId', { schoolId: req.user.schoolId, classId: schoolClass._id }) : [];
+    const teacherIds = [...new Set([schoolClass?.classTeacherId, ...subjectTeacherIds].filter(Boolean).map(String))];
+    const teachers = teacherIds.length ? await Teacher.find({ _id: { $in: teacherIds }, schoolId: req.user.schoolId }).select('userId').lean() : [];
+    recipientUserIds.push(...teachers.map((teacher) => teacher.userId));
+    const assignedLogins = await User.find({ schoolId: req.user.schoolId, role: 'TEACHER', classIds: leave.classId, isActive: true }).select('_id').lean();
+    recipientUserIds.push(...assignedLogins.map((user) => user._id));
+    if (req.user.role === 'TEACHER') {
+      const admins = await User.find({ schoolId: req.user.schoolId, role: 'SCHOOL_ADMIN', isActive: true }).select('_id').lean();
+      recipientUserIds.push(...admins.map((admin) => admin._id));
     }
   } else {
     const teacher = await Teacher.findOne({ _id: leave.applicantId, schoolId: req.user.schoolId }).select('userId').lean();
-    if (teacher?.userId) recipientUserIds = [teacher.userId];
+    if (teacher?.userId) recipientUserIds.push(teacher.userId);
   }
+  recipientUserIds = [...new Set(recipientUserIds.filter(Boolean).map(String))].filter((id) => id !== String(req.user._id));
   if (recipientUserIds.length) {
     await Notification.create({
       schoolId: leave.schoolId, branchId: leave.branchId, title: `Leave ${status.toLowerCase()}`,
-      body: `${leave.applicantType === 'STUDENT' ? 'Student' : 'Teacher'} leave request for ${leave.applicantName || 'your account'} was ${status.toLowerCase()}.`,
-      audience: 'TARGETED', recipientUserIds: [...new Set(recipientUserIds.map(String))],
+      body: `${leave.leaveType === 'OD' ? 'OD' : leave.leaveType === 'PERMISSION' ? 'Permission' : 'Leave'} request for ${leave.applicantName || 'your account'} was ${status.toLowerCase()}.`,
+      audience: 'TARGETED', recipientUserIds,
       fromDate: new Date(new Date().toISOString().slice(0, 10)), source: 'LEAVE_DECISION', createdBy: req.user._id,
     });
   }

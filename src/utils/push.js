@@ -7,7 +7,7 @@
 // How it works: every Notification record (notices, homework, meetings, leave decisions, fee reminders,
 // payment updates, results) is pushed to the right phones ONCE, when it becomes active:
 //   - straight after the request that created it (see pushAfterChanges in app.js), and
-//   - every 15 minutes by the Cloudflare cron (worker.js), for notices with a later "From date".
+//   - every minute by the Cloudflare cron (worker.js), for timetable reminders and scheduled notices.
 // Scheduled notices are not pushed at night (21:00 – 07:00 India time); they go out at 7 AM.
 import DeviceToken from '../models/DeviceToken.js';
 import User from '../models/User.js';

@@ -157,7 +157,18 @@ export const examResults = asyncHandler(async (req, res) => {
   const classId = await classIdFor(req, exam);
   const { cls, board, schedule, rows, stats } = await compute(exam, classId);
   let list = rows;
-  if (isFamily(req)) { const fam = await loadFamily(req); list = rows.filter((r) => ownsStudent(fam, r.studentId)).map(({ admissionNo, ...r }) => ({ ...r, outOf: stats.complete })); }
+  if (isFamily(req)) {
+    const fam = await loadFamily(req);
+    list = rows.filter((r) => ownsStudent(fam, r.studentId)).map(({ admissionNo, ...r }) => ({ ...r, outOf: stats.complete }));
+    if (req.user.role === 'PARENT' && list.length) {
+      const acknowledgements = await ReportCardAcknowledgement.find({
+        schoolId: req.user.schoolId, examId: exam._id, parentUserId: req.user._id,
+        studentId: { $in: list.map((row) => row.studentId) },
+      }).select('studentId parentName acknowledgedAt').lean();
+      const acknowledgementByStudent = new Map(acknowledgements.map((item) => [String(item.studentId), item]));
+      list = list.map((row) => ({ ...row, parentAcknowledgement: acknowledgementByStudent.get(String(row.studentId)) || null }));
+    }
+  }
   res.json({ success: true, data: {
     exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, startDate: exam.startDate, endDate: exam.endDate, classId, classes: await examClasses(exam, req), className: className(cls) },
     board, schedule, results: list, scale: gradeScale(board),
@@ -211,24 +222,43 @@ export const unpublishExam = asyncHandler(async (req, res) => {
 export const publishExam = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
   const missing = [];
+  const classResults = [];
   for (const classId of classIdsOf(exam)) {
-    const { cls, stats } = await compute(exam, classId);
+    const result = await compute(exam, classId);
+    const { cls, stats } = result;
+    classResults.push({ classId, rows: result.rows });
     const notEntered = stats.subjects.filter((s) => s.entered < stats.students).map((s) => `${className(cls)}: ${s.subject}`);
     missing.push(...notEntered);
   }
   if (missing.length && req.body?.force !== true) throw new HttpError(409, `Marks are missing in: ${missing.join(', ')}. Enter them first, or publish anyway.`);
   const doc = await Exam.findOneAndUpdate({ _id: exam._id }, { published: true }, { new: true });
-  // Tell the families (notice board + phone notification). Only the first time it is published.
-  if (!exam.published) await quiet(async () => {
-    const students = await Student.find({ schoolId: exam.schoolId, classId: { $in: classIdsOf(exam) }, status: 'ACTIVE' }).select('parentIds userId').lean();
-    const parents = await Parent.find({ schoolId: exam.schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) } }).select('userId').lean();
-    const recipientUserIds = [...new Set([...parents.map((p) => p.userId), ...students.map((s) => s.userId)].filter(Boolean).map(String))];
-    if (recipientUserIds.length) await Notification.create({
-      schoolId: exam.schoolId, branchId: exam.branchId, title: `Results published: ${exam.name}`,
-      body: `${exam.name} results and the report card are now available in the app.`,
-      audience: 'TARGETED', recipientUserIds, source: 'RESULTS', createdBy: req.user._id,
-    });
-  }, null);
+  const rows = classResults.flatMap(({ classId, rows: results }) => results.map((row) => ({ classId, row }))).filter(({ row }) => row.entered > 0);
+  const students = await Student.find({ schoolId: exam.schoolId, _id: { $in: rows.map(({ row }) => row.studentId) } }).select('parentIds userId').lean();
+  const studentById = new Map(students.map((student) => [String(student._id), student]));
+  const parents = await Parent.find({ schoolId: exam.schoolId, _id: { $in: students.flatMap((student) => student.parentIds || []) } }).select('userId').lean();
+  const parentUserById = new Map(parents.map((parent) => [String(parent._id), parent.userId]));
+  for (const { classId, row } of rows) {
+    const student = studentById.get(String(row.studentId));
+    const parentUserIds = (student?.parentIds || []).map(parentId => parentUserById.get(String(parentId))).filter(Boolean);
+    const recipientUserIds = [...new Set([...parentUserIds, student?.userId].filter(Boolean).map(String))];
+    if (!recipientUserIds.length) continue;
+    const markSummary = row.subjects.map(subject => `${subject.subject}: ${subject.absent ? 'AB' : subject.marks === null ? '—' : `${subject.marks}/${subject.maxMarks}`}`).join('; ');
+    await Notification.updateOne(
+      { schoolId: exam.schoolId, reminderKey: `exam-result:${exam._id}:${row.studentId}` },
+      { $setOnInsert: {
+        schoolId: exam.schoolId,
+        branchId: exam.branchId,
+        title: `Results published: ${exam.name}`,
+        body: `${row.name}: ${markSummary}. Total ${row.total}/${row.max} (${row.percentage}%), ${row.result}. Report card is available.`,
+        audience: 'TARGETED',
+        recipientUserIds,
+        source: 'RESULTS',
+        reminderKey: `exam-result:${exam._id}:${row.studentId}`,
+        createdBy: req.user._id,
+      } },
+      { upsert: true },
+    );
+  }
   res.json({ success: true, message: 'Results published. Parents can now see them.', data: { exam: doc } });
 });
 
