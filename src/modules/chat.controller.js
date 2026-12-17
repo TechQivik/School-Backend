@@ -1,0 +1,211 @@
+// Parent ↔ teacher chat about one child. Parents can message their child's class teacher and subject teachers;
+// teachers can message parents of students in their classes. Every message sends a push notification.
+// AI helpers: English grammar check before sending, and translation between English and Indian languages.
+import { ChatPost, ChatThread } from '../models/engage.models.js';
+import { ClassRoom, Parent, Student, Subject, Teacher } from '../models/academic.models.js';
+import User from '../models/User.js';
+import HttpError from '../utils/httpError.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { loadFamily } from '../utils/family.js';
+import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
+import { sendToUsers } from '../utils/push.js';
+import { LANGS, generateJson, translate as translateText } from '../ai/provider.js';
+import { checkLimit, record } from '../ai/ai.controller.js';
+
+const MAX_TEXT = 2000;
+const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
+const classLabel = (c) => (c ? `${c.name}${c.section ? ' - ' + c.section : ''}` : '');
+const isId = (v) => /^[a-f\d]{24}$/i.test(String(v || ''));
+
+/** Teachers a parent may message: per child, the class teacher and the teachers of the child's subjects (with an app login). */
+async function parentContacts(req) {
+  const schoolId = req.user.schoolId;
+  const family = await loadFamily(req);
+  if (!family?.students?.length) return [];
+  const classes = await ClassRoom.find({ schoolId, _id: { $in: family.classIds } }).select('name section classTeacherId').lean();
+  const subjects = await Subject.find({ schoolId, classId: { $in: family.classIds }, teacherId: { $ne: null } }).select('name classId teacherId').lean();
+  const teacherIds = [...new Set([...classes.map((c) => c.classTeacherId), ...subjects.map((s) => s.teacherId)].filter(Boolean).map(String))];
+  const teachers = await Teacher.find({ schoolId, _id: { $in: teacherIds }, userId: { $ne: null } }).select('name userId').lean();
+  const tById = new Map(teachers.map((t) => [String(t._id), t]));
+  const out = [];
+  for (const child of family.students) {
+    const cls = classes.find((c) => String(c._id) === String(child.classId));
+    const roles = new Map(); // teacherId -> [labels]
+    if (cls?.classTeacherId) roles.set(String(cls.classTeacherId), ['Class teacher']);
+    for (const s of subjects.filter((x) => String(x.classId) === String(child.classId))) {
+      const k = String(s.teacherId);
+      roles.set(k, [...(roles.get(k) || []), s.name.replace(/\b\w/g, (m) => m.toUpperCase())]);
+    }
+    for (const [tid, labels] of roles) {
+      const t = tById.get(tid);
+      if (t) out.push({ studentId: child._id, studentName: child.name, className: classLabel(cls), teacherUserId: t.userId, teacherId: t._id, name: t.name, subjects: [...new Set(labels)] });
+    }
+  }
+  return out;
+}
+
+/** Parents a teacher may message: parents (with an app login) of active students in the teacher's classes. */
+async function teacherContacts(req, onlyStudentId) {
+  const schoolId = req.user.schoolId;
+  const ids = await teacherClassIds(req);
+  if (ids !== null && !ids.length) return [];
+  const q = { schoolId, status: 'ACTIVE', ...(ids === null ? {} : { classId: { $in: ids } }), ...(onlyStudentId ? { _id: onlyStudentId } : {}) };
+  const students = await Student.find(q).select('name rollNo classId parentIds').limit(2000).lean();
+  const parents = await Parent.find({ schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) }, userId: { $ne: null } }).select('name phone userId').lean();
+  const classes = await ClassRoom.find({ schoolId, _id: { $in: [...new Set(students.map((s) => String(s.classId)))] } }).select('name section').lean();
+  const pById = new Map(parents.map((p) => [String(p._id), p]));
+  const out = [];
+  for (const s of students) for (const pid of s.parentIds || []) {
+    const p = pById.get(String(pid));
+    if (p) out.push({ studentId: s._id, studentName: s.name, rollNo: s.rollNo, className: classLabel(classes.find((c) => String(c._id) === String(s.classId))), parentUserId: p.userId, name: p.name });
+  }
+  return out.sort((a, b) => a.className.localeCompare(b.className) || (Number(a.rollNo) || 999) - (Number(b.rollNo) || 999));
+}
+
+// GET /school/chat/contacts
+export const contacts = asyncHandler(async (req, res) => {
+  const role = req.user.role;
+  if (role === 'PARENT') return res.json({ success: true, data: { items: await parentContacts(req) } });
+  if (role === 'TEACHER') return res.json({ success: true, data: { items: await teacherContacts(req) } });
+  res.json({ success: true, data: { items: [] } });
+});
+
+function mine(req) {
+  if (req.user.role === 'PARENT') return { parentUserId: req.user._id };
+  if (req.user.role === 'TEACHER') return { teacherUserId: req.user._id };
+  if (req.user.role === 'SCHOOL_ADMIN') return {};
+  throw new HttpError(403, 'Chat is for parents and teachers.');
+}
+const side = (req) => (req.user.role === 'PARENT' ? 'Parent' : 'Teacher');
+
+async function decorate(threads, req) {
+  const userIds = [...new Set(threads.flatMap((t) => [t.parentUserId, t.teacherUserId]).map(String))];
+  const [users, students] = await Promise.all([
+    User.find({ _id: { $in: userIds } }).select('name role').lean(),
+    Student.find({ schoolId: req.user.schoolId, _id: { $in: threads.map((t) => t.studentId) } }).select('name classId').lean(),
+  ]);
+  const classes = await ClassRoom.find({ schoolId: req.user.schoolId, _id: { $in: students.map((s) => s.classId).filter(Boolean) } }).select('name section').lean();
+  const u = new Map(users.map((x) => [String(x._id), x])), st = new Map(students.map((x) => [String(x._id), x]));
+  return threads.map((t) => {
+    const s = st.get(String(t.studentId));
+    const other = req.user.role === 'PARENT' ? u.get(String(t.teacherUserId)) : u.get(String(t.parentUserId));
+    return {
+      _id: t._id, studentId: t.studentId, studentName: s?.name || 'Student', className: classLabel(classes.find((c) => String(c._id) === String(s?.classId))),
+      parentUserId: t.parentUserId, teacherUserId: t.teacherUserId, parentName: u.get(String(t.parentUserId))?.name || 'Parent', teacherName: u.get(String(t.teacherUserId))?.name || 'Teacher',
+      title: req.user.role === 'SCHOOL_ADMIN' ? `${u.get(String(t.parentUserId))?.name || 'Parent'} ↔ ${u.get(String(t.teacherUserId))?.name || 'Teacher'}` : other?.name || '—',
+      lastText: t.lastText || '', lastAt: t.lastAt || t.createdAt, lastMine: String(t.lastSenderId || '') === String(req.user._id),
+      unread: req.user.role === 'PARENT' ? t.unreadParent || 0 : req.user.role === 'TEACHER' ? t.unreadTeacher || 0 : 0,
+      readOnly: req.user.role === 'SCHOOL_ADMIN',
+    };
+  });
+}
+
+// GET /school/chat/threads
+export const threads = asyncHandler(async (req, res) => {
+  const list = await ChatThread.find({ schoolId: req.user.schoolId, ...mine(req) }).sort({ lastAt: -1, updatedAt: -1 }).limit(200).lean();
+  res.json({ success: true, data: { items: await decorate(list, req) } });
+});
+
+// GET /school/chat/unread
+export const unread = asyncHandler(async (req, res) => {
+  if (!['PARENT', 'TEACHER'].includes(req.user.role)) return res.json({ success: true, data: { count: 0 } });
+  const key = req.user.role === 'PARENT' ? 'unreadParent' : 'unreadTeacher';
+  const list = await ChatThread.find({ schoolId: req.user.schoolId, ...mine(req), [key]: { $gt: 0 } }).select(key).lean();
+  res.json({ success: true, data: { count: list.reduce((a, t) => a + (t[key] || 0), 0) } });
+});
+
+// POST /school/chat/threads { studentId, teacherUserId (parents) | parentUserId (teachers) }  – find or start a chat
+export const openThread = asyncHandler(async (req, res) => {
+  const { studentId } = req.body || {};
+  if (!isId(studentId)) throw new HttpError(400, 'Choose the student.');
+  let parentUserId, teacherUserId, teacherId, branchId;
+  if (req.user.role === 'PARENT') {
+    const c = (await parentContacts(req)).find((x) => String(x.studentId) === String(studentId) && String(x.teacherUserId) === String(req.body.teacherUserId));
+    if (!c) throw new HttpError(403, 'You can message your child’s class teacher and subject teachers only.');
+    parentUserId = req.user._id; teacherUserId = c.teacherUserId; teacherId = c.teacherId;
+  } else if (req.user.role === 'TEACHER') {
+    const c = (await teacherContacts(req, studentId)).find((x) => String(x.parentUserId) === String(req.body.parentUserId));
+    if (!c) throw new HttpError(403, 'You can message parents of students in your classes only.');
+    parentUserId = c.parentUserId; teacherUserId = req.user._id; teacherId = (await teacherProfile(req))?._id;
+  } else throw new HttpError(403, 'Chat is for parents and teachers.');
+  branchId = (await Student.findOne({ _id: studentId, schoolId: req.user.schoolId }).select('branchId').lean())?.branchId || req.user.branchId;
+  const key = { schoolId: req.user.schoolId, parentUserId, teacherUserId, studentId };
+  let t;
+  try {
+    t = await ChatThread.findOneAndUpdate(key, { $setOnInsert: { branchId, teacherId, createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+  } catch (e) {
+    if (e?.code !== 11000) throw e;
+    t = await ChatThread.findOne(key).lean();
+  }
+  res.json({ success: true, data: { thread: (await decorate([t], req))[0] } });
+});
+
+async function loadThread(req) {
+  if (!isId(req.params.id)) throw new HttpError(404, 'Chat not found.');
+  const t = await ChatThread.findOne({ _id: req.params.id, schoolId: req.user.schoolId, ...mine(req) }).lean();
+  if (!t) throw new HttpError(404, 'Chat not found.');
+  return t;
+}
+
+// GET /school/chat/threads/:id/messages?after=ISO&before=ISO&limit=
+export const messages = asyncHandler(async (req, res) => {
+  const t = await loadThread(req);
+  const q = { schoolId: req.user.schoolId, threadId: t._id };
+  if (req.query.after) q.createdAt = { $gt: new Date(req.query.after) };
+  else if (req.query.before) q.createdAt = { $lt: new Date(req.query.before) };
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+  const rows = (await ChatPost.find(q).sort({ createdAt: -1 }).limit(limit).lean()).reverse();
+  if (req.user.role === 'PARENT' && t.unreadParent) await ChatThread.updateOne({ _id: t._id }, { $set: { unreadParent: 0 } });
+  if (req.user.role === 'TEACHER' && t.unreadTeacher) await ChatThread.updateOne({ _id: t._id }, { $set: { unreadTeacher: 0 } });
+  // the other side's unread count tells this side which of its own messages are still unread
+  const otherUnread = req.user.role === 'PARENT' ? t.unreadTeacher || 0 : t.unreadParent || 0;
+  const thread = (await decorate([t], req))[0];
+  res.json({ success: true, data: { thread: { ...thread, unread: 0 }, otherUnread, items: rows.map((m) => ({ _id: m._id, text: m.text, senderUserId: m.senderUserId, senderRole: m.senderRole, mine: String(m.senderUserId) === String(req.user._id), createdAt: m.createdAt })) } });
+});
+
+// POST /school/chat/threads/:id/messages { text }
+export const send = asyncHandler(async (req, res) => {
+  if (!['PARENT', 'TEACHER'].includes(req.user.role)) throw new HttpError(403, 'Only the parent and the teacher can send messages in this chat.');
+  const t = await loadThread(req);
+  const text = String(req.body?.text ?? '').replace(/\r/g, '').trim().slice(0, MAX_TEXT);
+  if (!text) throw new HttpError(400, 'Type a message.');
+  const m = await ChatPost.create({ schoolId: req.user.schoolId, branchId: t.branchId, createdBy: req.user._id, threadId: t._id, senderUserId: req.user._id, senderRole: req.user.role, text });
+  const other = req.user.role === 'PARENT' ? t.teacherUserId : t.parentUserId;
+  await ChatThread.updateOne({ _id: t._id }, { $set: { lastText: text.slice(0, 200), lastAt: m.createdAt, lastSenderId: req.user._id }, $inc: { [req.user.role === 'PARENT' ? 'unreadTeacher' : 'unreadParent']: 1 } });
+  const student = await Student.findOne({ _id: t.studentId, schoolId: req.user.schoolId }).select('name').lean();
+  const title = req.user.role === 'PARENT' ? `${req.user.name || 'Parent'} (${firstName(student?.name)}'s parent)` : `${req.user.name || 'Teacher'} · about ${firstName(student?.name)}`;
+  const push = await sendToUsers([other], { title, body: text.length > 140 ? text.slice(0, 137) + '…' : text, data: { source: 'CHAT', url: `/chat/${t._id}`, threadId: t._id } })
+    .catch((e) => ({ error: e.message }));
+  res.status(201).json({ success: true, data: { message: { _id: m._id, text: m.text, senderUserId: m.senderUserId, senderRole: m.senderRole, mine: true, createdAt: m.createdAt }, push: { sent: push?.sent || 0 } } });
+});
+
+const GRAMMAR_SCHEMA = {
+  type: 'object',
+  properties: {
+    isEnglish: { type: 'boolean' }, hasMistakes: { type: 'boolean' }, corrected: { type: 'string' },
+    changes: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, why: { type: 'string' } }, required: ['from', 'to'] } },
+  },
+  required: ['isEnglish', 'hasMistakes', 'corrected'],
+};
+
+// POST /school/chat/assist { text, action: 'grammar' | 'translate', target?: 'ta' | 'en' | 'hi' | 'te' | 'ml' | 'kn' }
+export const assist = asyncHandler(async (req, res) => {
+  const text = String(req.body?.text ?? '').trim().slice(0, MAX_TEXT);
+  if (!text) throw new HttpError(400, 'Type a message first.');
+  const action = req.body?.action === 'translate' ? 'translate' : 'grammar';
+  await checkLimit(req);
+  if (action === 'translate') {
+    const target = LANGS[req.body?.target] ? req.body.target : 'en';
+    const translation = await translateText(text, target);
+    await record(req, 'CHAT_TRANSLATE');
+    return res.json({ success: true, data: { translation, target } });
+  }
+  const out = await generateJson([
+    { role: 'system', content: 'You check messages between parents and teachers in an Indian school app. If the text is English, fix grammar, spelling and punctuation, keeping the meaning, names, numbers and the writer\'s polite tone; do not make it longer or more formal than needed. List each change briefly (from, to, a 3–6 word reason). If there are no mistakes, return the text unchanged with hasMistakes false. If the text is NOT English (e.g. Tamil or Hindi), set isEnglish false, hasMistakes false and return it unchanged.' },
+    { role: 'user', content: text },
+  ], GRAMMAR_SCHEMA, { maxTokens: 900, temperature: 0.1 });
+  await record(req, 'CHAT_GRAMMAR');
+  const corrected = String(out.corrected || text).trim().slice(0, MAX_TEXT) || text;
+  const hasMistakes = !!out.hasMistakes && corrected !== text;
+  res.json({ success: true, data: { isEnglish: out.isEnglish !== false, hasMistakes, corrected: hasMistakes ? corrected : text, changes: hasMistakes ? (out.changes || []).slice(0, 10).map((c) => ({ from: String(c.from || '').slice(0, 120), to: String(c.to || '').slice(0, 120), why: String(c.why || '').slice(0, 80) })) : [] } });
+});
