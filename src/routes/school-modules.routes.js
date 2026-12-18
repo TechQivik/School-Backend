@@ -40,7 +40,24 @@ const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_
 const feedbackWriters = ['PARENT', 'STUDENT', 'TEACHER'];
 registerDefaults('FEEDBACK', { readRoles: ALL, createRoles: feedbackWriters, editRoles: ADMIN, deleteRoles: [] });
 const CERTIFICATE_LIMIT = 4 * 1024 * 1024;
-const teacherFields = ['name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'];
+const teacherFields = ['name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'];
+const PROFILE_IMAGE_LIMIT = 200 * 1024;
+function validateProfileImage(photoUrl) {
+  if (photoUrl == null || photoUrl === '') return;
+  const value = String(photoUrl);
+  if (!/^data:/i.test(value)) {
+    if (/^(https?:\/\/|\/)/i.test(value)) return;
+    throw new HttpError(400, 'Choose a valid profile image.');
+  }
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) throw new HttpError(400, 'Profile images must be PNG, JPG, or JPEG.');
+  const bytes = Buffer.from(match[2], 'base64');
+  if (!bytes.length || bytes.length > PROFILE_IMAGE_LIMIT) throw new HttpError(400, 'The profile image must be 200 KB or smaller.');
+  const valid = match[1] === 'png'
+    ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (!valid) throw new HttpError(400, 'The image contents do not match the selected image type.');
+}
 
 function decodeTeacherCertificate(input) {
   const contentType = String(input?.contentType || '').toLowerCase();
@@ -92,6 +109,7 @@ router.post('/teachers/with-certificates', authorize(...ADMIN), requireModule('T
   const certificates = certificateInputs.map(decodeTeacherCertificate);
   if (certificates.reduce((total, item) => total + item.content.length, 0) > CERTIFICATE_LIMIT) throw new HttpError(400, 'The total size of certificates for one teacher must not exceed 4 MB.');
   const data = Object.fromEntries(teacherFields.filter((field) => req.body?.[field] !== undefined).map((field) => [field, req.body[field]]));
+  validateProfileImage(data.photoUrl);
   const teacher = await A.Teacher.create({ ...data, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
   const certificateIds = [];
   try {
@@ -174,7 +192,7 @@ const SCH = ['SCHOOL_ADMIN'], STAFF = ['SCHOOL_ADMIN', 'TEACHER'], EVERYONE = ['
 registerDefaults('STUDENT_ATTENDANCE', { readRoles: EVERYONE, createRoles: STAFF, editRoles: STAFF });
 registerDefaults('STAFF_ATTENDANCE', { readRoles: STAFF, createRoles: SCH, editRoles: SCH });
 registerDefaults('ONLINE_PAYMENT', { readRoles: ['SCHOOL_ADMIN', 'PARENT'], createRoles: ['SCHOOL_ADMIN', 'PARENT'], editRoles: SCH });
-registerDefaults('CHAT', { readRoles: EVERYONE, createRoles: EVERYONE, editRoles: EVERYONE });
+registerDefaults('CHAT', { readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], createRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], editRoles: SCH });
 registerDefaults('ONLINE_ADMISSION', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
 registerDefaults('REPORTS', { readRoles: SCH, createRoles: [], editRoles: [] });
 registerDefaults('WEBSITE', { readRoles: SCH, createRoles: SCH, editRoles: SCH });
@@ -222,11 +240,35 @@ const attModule = (req) => ((req.body?.type || req.query?.type) === 'STAFF' ? 'S
 router.get('/attendance', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSheet);
 router.post('/attendance/mark', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('create', T, attModule(req))(req, res, next), C.markAttendance);
 router.get('/attendance/summary', authorize(...T), (req, res, next) => requireModule(attModule(req))(req, res, next), (req, res, next) => gate('view', T, attModule(req))(req, res, next), C.attendanceSummary);
+router.get('/attendance/summary.pdf', authorize(...T), requireModule('STUDENT_ATTENDANCE'), gate('view', T, 'STUDENT_ATTENDANCE'), C.attendanceSummaryPdf);
 router.get('/feedback', authorize(...ALL), requireModule('FEEDBACK'), gate('view', ALL, 'FEEDBACK'), FB.listFeedback);
 router.post('/feedback', authorize(...feedbackWriters), requireModule('FEEDBACK'), gate('create', feedbackWriters, 'FEEDBACK'), FB.submitFeedback);
 router.patch('/feedback/:id/review', authorize(...ADMIN), requireModule('FEEDBACK'), gate('edit', ADMIN, 'FEEDBACK'), FB.reviewFeedback);
 const leaveDecisionRoles = [...ADMIN, 'TEACHER'];
 router.patch('/leaves/:id/decision', authorize(...leaveDecisionRoles), requireModule('LEAVE'), gate('edit', leaveDecisionRoles, 'LEAVE'), C.decideLeave);
+router.patch('/gate-passes/:id/decision', authorize(...ADMIN), requireModule('GATE_PASSES'), gate('edit', ADMIN, 'GATE_PASSES'), asyncHandler(async (req, res) => {
+  const { status, decisionNote = '' } = req.body || {};
+  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(400, 'Invalid gate pass.');
+  if (!['APPROVED', 'REJECTED'].includes(status)) throw new HttpError(400, 'Choose Approved or Rejected.');
+  const pass = await O.GatePass.findOne({ _id: req.params.id, ...branchFilter(req), status: 'PENDING' });
+  if (!pass) throw new HttpError(404, 'Pending gate pass not found.');
+  pass.status = status;
+  pass.decidedBy = req.user._id;
+  pass.decidedAt = new Date();
+  pass.decisionNote = String(decisionNote).trim().slice(0, 500);
+  await pass.save();
+  const [student, parents] = await Promise.all([
+    A.Student.findOne({ _id: pass.studentId, schoolId: req.user.schoolId }).select('name').lean(),
+    A.Parent.find({ schoolId: req.user.schoolId, studentIds: pass.studentId }).select('userId').lean(),
+  ]);
+  const recipients = [...new Set(parents.map(parent => parent.userId).filter(Boolean).map(String))];
+  if (recipients.length) await O.Notification.create({
+    schoolId: pass.schoolId, branchId: pass.branchId, title: `Gate pass ${status.toLowerCase()}`,
+    body: `${student?.name || 'Student'}'s early-leave request was ${status.toLowerCase()}.${pass.decisionNote ? ` ${pass.decisionNote}` : ''}`,
+    audience: 'TARGETED', recipientUserIds: recipients, fromDate: todayStart(), source: 'GATE_PASS_DECISION', createdBy: req.user._id,
+  });
+  res.json({ success: true, data: { item: pass } });
+}));
 router.post('/homework/:id/sign', authorize('PARENT', ...ADMIN), requireModule('HOMEWORK'), C.signHomework);
 router.post('/admissions/:id/enroll', authorize(...ADMIN), requireModule('ADMISSIONS'), C.enrollAdmission);
 router.post('/marks', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'MARKS'), EX.enterMarks);
@@ -275,13 +317,15 @@ router.put('/ai-learn/class/note', ...learnStaff, LEARN.saveNote);
 router.post('/ai-learn/teacher-ask', ...learnStaff, LEARN.teacherAsk);
 
 // Parent ↔ teacher chat (plan module CHAT). Parents can also message the School office; the School Admin replies there and can read all chats.
-const chatView = [authorize(...ALL), requireModule('CHAT'), gate('view', ALL, 'CHAT')];
-const chatWrite = [authorize('PARENT', 'TEACHER', 'SCHOOL_ADMIN'), requireModule('CHAT'), gate('create', ALL, 'CHAT')];
-router.get('/chat/contacts', ...chatView, CHAT.contacts);
-router.get('/chat/threads', ...chatView, CHAT.threads);
-router.get('/chat/unread', ...chatView, CHAT.unread);
+const chatView = [authorize('PARENT', 'TEACHER', 'SCHOOL_ADMIN'), requireModule('CHAT'), gate('view', ['PARENT', 'TEACHER', 'SCHOOL_ADMIN'], 'CHAT')];
+const chatWrite = [authorize('PARENT', 'TEACHER', 'SCHOOL_ADMIN'), requireModule('CHAT'), gate('create', ['PARENT', 'TEACHER', 'SCHOOL_ADMIN'], 'CHAT'), CHAT.chatAccess];
+router.get('/chat/settings', ...chatView, CHAT.settings);
+router.put('/chat/settings', authorize(...ADMIN), requireModule('CHAT'), gate('edit', ADMIN, 'CHAT'), CHAT.saveSettings);
+router.get('/chat/contacts', ...chatView, CHAT.chatAccess, CHAT.contacts);
+router.get('/chat/threads', ...chatView, CHAT.chatAccess, CHAT.threads);
+router.get('/chat/unread', ...chatView, CHAT.chatAccess, CHAT.unread);
 router.post('/chat/threads', ...chatWrite, CHAT.openThread);
-router.get('/chat/threads/:id/messages', ...chatView, CHAT.messages);
+router.get('/chat/threads/:id/messages', ...chatView, CHAT.chatAccess, CHAT.messages);
 router.post('/chat/threads/:id/messages', ...chatWrite, CHAT.send);
 router.post('/chat/assist', ...chatWrite, CHAT.assist);
 // Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
@@ -329,7 +373,7 @@ async function validateHomeworkTeacher(req, data, expectedBranchId) {
   if (!expectedTeacherId) throw new HttpError(400, 'Assign a teacher to this subject or class before creating homework.');
   const teacherId = data.assignedTeacherId || expectedTeacherId;
   if (String(teacherId) !== String(expectedTeacherId)) throw new HttpError(400, 'The assigned teacher must match the selected class or subject teacher.');
-  const teacherQuery = { _id: teacherId, schoolId: req.user.schoolId, branchId: cls.branchId };
+  const teacherQuery = { _id: teacherId, schoolId: req.user.schoolId, branchId: cls.branchId, staffCategory: { $ne: 'OFFICE_STAFF' } };
   if (req.user.role === 'TEACHER') teacherQuery.userId = req.user._id;
   const teacher = await A.Teacher.findOne(teacherQuery).select('_id').lean();
   if (!teacher) throw new HttpError(403, 'You can create homework only for your assigned class or subject.');
@@ -435,6 +479,7 @@ async function periodBeforeCreate(req, data) {
     data[k] = t;
   }
   if (data.startTime && data.endTime && data.endTime <= data.startTime) throw new HttpError(400, 'End time must be after the start time.');
+  if (data.teacherId) await validateTeachingStaff(req, data.teacherId, req.body?.branchId || req.user.branchId);
   return { data };
 }
 
@@ -445,16 +490,52 @@ async function checkGroup(req, className, group) {
   if (!isSenior(className)) throw new HttpError(400, 'A group can be chosen only for 11th and 12th standard.');
   if (!(await G.groupNames(req.user.schoolId)).includes(group)) throw new HttpError(400, 'Choose a group from the Group master.');
 }
-const classBeforeCreate = async (req, data) => { await checkGroup(req, data.name, data.group); if (!isSenior(data.name)) delete data.group; return { data }; };
+async function validateTeachingStaff(req, teacherId, branchId) {
+  if (!teacherId) return;
+  if (!mongoose.isValidObjectId(teacherId)) throw new HttpError(400, 'Choose a valid teacher.');
+  const filter = { _id: teacherId, schoolId: req.user.schoolId, staffCategory: { $ne: 'OFFICE_STAFF' } };
+  if (branchId) filter.branchId = branchId;
+  if (!await A.Teacher.exists(filter)) throw new HttpError(400, 'Office staff cannot be assigned as a class or subject teacher.');
+}
+const classBeforeCreate = async (req, data) => {
+  const branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  await validateTeachingStaff(req, data.classTeacherId, branchId);
+  await checkGroup(req, data.name, data.group);
+  if (!isSenior(data.name)) delete data.group;
+  return { data };
+};
 const classBeforeUpdate = async (req, patch, existing) => {
+  await validateTeachingStaff(req, patch.classTeacherId ?? existing.classTeacherId, existing.branchId);
   if ('name' in patch || 'group' in patch) {
     const name = patch.name ?? existing.name, group = 'group' in patch ? patch.group : existing.group;
     await checkGroup(req, name, group); if (!isSenior(name)) patch.group = '';
   }
   return patch;
 };
-const admissionBeforeCreate = async (req, data) => { await checkGroup(req, data.appliedClass, data.appliedGroup); if (!isSenior(data.appliedClass)) delete data.appliedGroup; return { data }; };
+async function subjectBeforeCreate(req, data) {
+  let branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  if (data.classId) {
+    const cls = await A.ClassRoom.findOne({ _id: data.classId, schoolId: req.user.schoolId, ...branchFilter(req) }).select('branchId').lean();
+    if (!cls) throw new HttpError(404, 'Class not found in this school or branch.');
+    branchId = cls.branchId;
+  }
+  await validateTeachingStaff(req, data.teacherId, branchId);
+  return { data, ...(branchId ? { branchId } : {}) };
+}
+async function subjectBeforeUpdate(req, patch, existing) {
+  const classId = patch.classId ?? existing.classId;
+  let branchId = existing.branchId;
+  if (classId) {
+    const cls = await A.ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId }).select('branchId').lean();
+    if (!cls) throw new HttpError(404, 'Class not found in this school branch.');
+    branchId = cls.branchId;
+  }
+  await validateTeachingStaff(req, patch.teacherId ?? existing.teacherId, branchId);
+  return patch;
+}
+const admissionBeforeCreate = async (req, data) => { validateProfileImage(data.photoUrl); await checkGroup(req, data.appliedClass, data.appliedGroup); if (!isSenior(data.appliedClass)) delete data.appliedGroup; return { data }; };
 const admissionBeforeUpdate = async (req, patch, existing) => {
+  if ('photoUrl' in patch) validateProfileImage(patch.photoUrl);
   if ('appliedClass' in patch || 'appliedGroup' in patch) {
     const cl = patch.appliedClass ?? existing.appliedClass, g = 'appliedGroup' in patch ? patch.appliedGroup : existing.appliedGroup;
     await checkGroup(req, cl, g); if (!isSenior(cl)) patch.appliedGroup = '';
@@ -516,8 +597,24 @@ const validateStudentParent = (data) => {
   const hasName = !!String(data.parentName || '').trim(), hasPhone = !!String(data.parentPhone || '').trim();
   if (hasName !== hasPhone) throw new HttpError(400, 'Enter both the parent name and mobile number.');
 };
-const studentBeforeCreate = async (_req, data) => { validateStudentParent(data); return { data }; };
-const studentBeforeUpdate = async (_req, patch, existing) => { validateStudentParent({ ...existing, ...patch }); return patch; };
+const studentBeforeCreate = async (_req, data) => { validateProfileImage(data.photoUrl); validateStudentParent(data); return { data }; };
+const studentBeforeUpdate = async (_req, patch, existing) => { if ('photoUrl' in patch) validateProfileImage(patch.photoUrl); validateStudentParent({ ...existing, ...patch }); return patch; };
+const teacherBeforeCreate = async (_req, data) => { validateProfileImage(data.photoUrl); return { data }; };
+const teacherBeforeUpdate = async (_req, patch, existing) => {
+  if ('photoUrl' in patch) validateProfileImage(patch.photoUrl);
+  const category = patch.staffCategory ?? existing.staffCategory ?? 'TEACHER';
+  if (category === 'OFFICE_STAFF' && existing.staffCategory !== 'OFFICE_STAFF') {
+    const [classAssignment, subjectAssignment, timetableAssignment, sessionAssignment, accountAssignment] = await Promise.all([
+      A.ClassRoom.exists({ schoolId: existing.schoolId, classTeacherId: existing._id }),
+      A.Subject.exists({ schoolId: existing.schoolId, teacherId: existing._id }),
+      O.Period.exists({ schoolId: existing.schoolId, teacherId: existing._id }),
+      O.ExtraSession.exists({ schoolId: existing.schoolId, staffId: existing._id, status: 'ACTIVE' }),
+      existing.userId ? User.exists({ _id: existing.userId, classIds: { $exists: true, $ne: [] } }) : null,
+    ]);
+    if (classAssignment || subjectAssignment || timetableAssignment || sessionAssignment || accountAssignment) throw new HttpError(409, 'Reassign this staff member’s classes, subjects, timetable, and sessions before changing the category to Office Staff.');
+  }
+  return patch;
+};
 
 async function validatedParentStudents(req, data, existing) {
   const ids = data.studentIds ?? (existing?.studentIds || []);
@@ -650,7 +747,7 @@ router.put('/timetable/class/:classId', authorize(...ADMIN), requireModule('TIME
   const subjectById = new Map(subjectRows.map((item) => [String(item._id), item]));
   const teachers = new Set(subjectRows.map((item) => item.teacherId).filter(Boolean).map(String));
   if (teachers.size) {
-    const found = await A.Teacher.find({ _id: { $in: [...teachers] }, schoolId: req.user.schoolId, branchId: cls.branchId }).select('_id').lean();
+    const found = await A.Teacher.find({ _id: { $in: [...teachers] }, schoolId: req.user.schoolId, branchId: cls.branchId, staffCategory: { $ne: 'OFFICE_STAFF' } }).select('_id').lean();
     if (found.length !== teachers.size) throw new HttpError(400, 'A subject teacher does not belong to this class branch.');
   }
   const clean = entries.map((item) => {
@@ -764,6 +861,93 @@ async function extraBeforeCreate(req, data) {
   return { data, branchId: st.branchId };
 }
 
+const SESSION_DAYS = new Set(['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']);
+const validTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value || ''));
+async function validateExtraSession(req, data) {
+  if (!['ACADEMIC', 'NON_ACADEMIC'].includes(data.category)) throw new HttpError(400, 'Choose an academic or non-academic session category.');
+  const classIds = Array.isArray(data.classIds) ? [...new Set(data.classIds.map(String))] : [];
+  const studentIds = Array.isArray(data.studentIds) ? [...new Set(data.studentIds.map(String))] : [];
+  if (!classIds.length || classIds.some(id => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose at least one valid class or section.');
+  if (!studentIds.length || studentIds.some(id => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose at least one student for the session.');
+  const days = Array.isArray(data.daysOfWeek) ? [...new Set(data.daysOfWeek)] : [];
+  if (!days.length || days.some(day => !SESSION_DAYS.has(day))) throw new HttpError(400, 'Choose one or more valid weekdays.');
+  if (!validTime(data.startTime) || !validTime(data.endTime) || data.endTime <= data.startTime) throw new HttpError(400, 'Choose valid session start and end times.');
+  const expectedDuration = (Number(data.endTime.slice(0, 2)) * 60 + Number(data.endTime.slice(3))) - (Number(data.startTime.slice(0, 2)) * 60 + Number(data.startTime.slice(3)));
+  if (!Number.isInteger(Number(data.durationMinutes)) || Number(data.durationMinutes) !== expectedDuration) throw new HttpError(400, `Duration must match the selected time range (${expectedDuration} minutes).`);
+  const classes = await A.ClassRoom.find({ _id: { $in: classIds }, ...branchFilter(req) }).select('_id branchId').lean();
+  if (classes.length !== classIds.length) throw new HttpError(400, 'One or more selected classes could not be found in this school.');
+  const branchIds = new Set(classes.map(cls => String(cls.branchId)));
+  if (branchIds.size !== 1) throw new HttpError(400, 'All session classes must be in the same branch.');
+  const branchId = classes[0].branchId;
+  if (!mongoose.isValidObjectId(data.staffId)) throw new HttpError(400, 'Choose a teacher as the session in-charge.');
+  const [students, staff] = await Promise.all([
+    A.Student.find({ _id: { $in: studentIds }, schoolId: req.user.schoolId, branchId, status: 'ACTIVE', classId: { $in: classIds } }).select('_id').lean(),
+    A.Teacher.findOne({ _id: data.staffId, schoolId: req.user.schoolId, branchId, staffCategory: { $ne: 'OFFICE_STAFF' } }).select('_id').lean(),
+  ]);
+  if (students.length !== studentIds.length) throw new HttpError(400, 'Every selected student must be active and belong to one of the selected classes.');
+  if (!staff) throw new HttpError(400, 'Choose an active teacher as the session in-charge.');
+  if (!['ACTIVE', 'CANCELLED'].includes(data.status || 'ACTIVE')) throw new HttpError(400, 'Choose Active or Cancelled status.');
+  return { ...data, classIds, studentIds, daysOfWeek: days, status: data.status || 'ACTIVE', branchId };
+}
+async function extraSessionBeforeCreate(req, data) {
+  const validated = await validateExtraSession(req, data);
+  const { branchId, ...clean } = validated;
+  return { data: clean, branchId };
+}
+async function extraSessionBeforeUpdate(req, patch, existing) {
+  const validated = await validateExtraSession(req, { ...existing, ...patch });
+  for (const key of ['classIds', 'studentIds', 'daysOfWeek', 'status']) if (key in patch) patch[key] = validated[key];
+  return patch;
+}
+
+function visitorBeforeCreate(req, data) {
+  data.status ||= 'EXPECTED';
+  if (!['EXPECTED', 'ON_CAMPUS', 'CHECKED_OUT'].includes(data.status)) throw new HttpError(400, 'Choose a valid visitor status.');
+  if (data.entryAt && data.exitAt && new Date(data.exitAt) < new Date(data.entryAt)) throw new HttpError(400, 'Visitor exit time cannot be before entry time.');
+  if (data.status === 'ON_CAMPUS' && !data.entryAt) data.entryAt = new Date();
+  if (data.status === 'CHECKED_OUT' && !data.exitAt) data.exitAt = new Date();
+  data.history = [{ action: data.status, at: new Date(), by: req.user._id, note: 'Visitor record created.' }];
+  return { data };
+}
+function visitorBeforeUpdate(req, patch, existing) {
+  const merged = { ...existing, ...patch };
+  if (!['EXPECTED', 'ON_CAMPUS', 'CHECKED_OUT'].includes(merged.status)) throw new HttpError(400, 'Choose a valid visitor status.');
+  if (merged.entryAt && merged.exitAt && new Date(merged.exitAt) < new Date(merged.entryAt)) throw new HttpError(400, 'Visitor exit time cannot be before entry time.');
+  if (merged.status === 'ON_CAMPUS' && !merged.entryAt) patch.entryAt = new Date();
+  if (merged.status === 'CHECKED_OUT' && !merged.exitAt) patch.exitAt = new Date();
+  const changes = Object.keys(patch).filter(key => key !== 'history');
+  if (changes.length) patch.history = [...(existing.history || []), { action: merged.status, at: new Date(), by: req.user._id, note: changes.join(', ') }];
+  return patch;
+}
+async function maintenanceBeforeUpdate(req, patch, existing) {
+  if (req.user.role === 'TEACHER') {
+    const assigned = existing.assignedStaffId && String(existing.assignedStaffId);
+    const profile = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
+    if (!assigned || !profile || assigned !== String(profile._id)) throw new HttpError(403, 'You can update maintenance requests assigned to you only.');
+    if (Object.keys(patch).some(key => !['status', 'resolutionNotes', 'completedAt'].includes(key))) throw new HttpError(403, 'Assigned staff can update status and work notes only.');
+  }
+  const merged = { ...existing, ...patch };
+  if (!['PENDING', 'IN_PROGRESS', 'COMPLETED'].includes(merged.status)) throw new HttpError(400, 'Choose a valid maintenance status.');
+  if (!['CLASSROOM', 'WASHROOM', 'ELECTRICAL', 'PLUMBING', 'EQUIPMENT', 'OTHER'].includes(merged.category)) throw new HttpError(400, 'Choose a valid maintenance category.');
+  if ('assignedStaffId' in patch && patch.assignedStaffId && (!mongoose.isValidObjectId(patch.assignedStaffId) || !await A.Teacher.exists({ _id: patch.assignedStaffId, schoolId: req.user.schoolId, branchId: existing.branchId }))) throw new HttpError(400, 'Choose staff from this school branch.');
+  if (merged.status === 'COMPLETED' && !merged.completedAt) patch.completedAt = new Date();
+  if (merged.status !== 'COMPLETED' && 'status' in patch) patch.completedAt = null;
+  const changes = Object.keys(patch).filter(key => key !== 'history');
+  if (changes.length) patch.history = [...(existing.history || []), { status: merged.status, at: new Date(), by: req.user._id, note: 'resolutionNotes' in patch ? patch.resolutionNotes : changes.join(', ') }];
+  return patch;
+}
+async function maintenanceBeforeCreate(req, data) {
+  if (!['CLASSROOM', 'WASHROOM', 'ELECTRICAL', 'PLUMBING', 'EQUIPMENT', 'OTHER'].includes(data.category)) throw new HttpError(400, 'Choose a valid maintenance category.');
+  data.status = 'PENDING';
+  delete data.completedAt;
+  const branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  if (data.assignedStaffId) {
+    if (!mongoose.isValidObjectId(data.assignedStaffId) || !await A.Teacher.exists({ _id: data.assignedStaffId, schoolId: req.user.schoolId, branchId })) throw new HttpError(400, 'Choose staff from this school branch.');
+  }
+  data.history = [{ status: data.status, at: new Date(), by: req.user._id, note: data.description }];
+  return { data, branchId };
+}
+
 // ---- Groups, low stock, transport invoices and certificate files (must come before the generic CRUD routers)
 router.get('/groups', authorize(...T), requireModule('STUDENTS'), gate('view', T, 'STUDENTS'), G.listGroups);
 router.post('/groups', authorize(...ADMIN), requireModule('STUDENTS'), gate('create', ADMIN, 'STUDENTS'), G.createGroup);
@@ -819,15 +1003,15 @@ const addTransportFeeSummaries = async (req, routes) => {
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
   ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
-  ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks')],
+  ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing) }],
-  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'] }],
+  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
     decorateItems: decorateParents,
   }],
-  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
+  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, readExtra: leaveReadExtra }],
@@ -853,6 +1037,16 @@ const defs = [
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
   ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'], beforeCreate: meetingBeforeCreate, afterCreate: meetingAfterCreate, beforeUpdate: meetingBeforeUpdate }],
   ['extra-curricular', O.ExtraCurricular, 'EXTRA_CURRICULAR', f('studentId', 'activity', 'category', 'level', 'position', 'achievement', 'date', 'remarks'), { writeRoles: T, readRoles: ALL, searchFields: ['activity', 'achievement', 'position'], beforeCreate: extraBeforeCreate }],
+  ['extra-sessions', O.ExtraSession, 'EXTRA_SESSIONS', f('category', 'name', 'classIds', 'studentIds', 'staffId', 'daysOfWeek', 'startTime', 'endTime', 'durationMinutes', 'status'), { readRoles: T, searchFields: ['name'], beforeCreate: extraSessionBeforeCreate, beforeUpdate: extraSessionBeforeUpdate }],
+  ['visitors', O.Visitor, 'VISITORS', f('name', 'phone', 'purpose', 'personToVisit', 'visitedStaffId', 'entryAt', 'exitAt', 'status'), { readRoles: ADMIN, searchFields: ['name', 'phone', 'personToVisit'], beforeCreate: visitorBeforeCreate, beforeUpdate: visitorBeforeUpdate }],
+  ['gate-passes', O.GatePass, 'GATE_PASSES', f('studentId', 'reason', 'requestedAt', 'exitAt', 'returnAt'), { readRoles: ADMIN, searchFields: ['reason'], beforeCreate: async (req, data) => {
+    if (!mongoose.isValidObjectId(data.studentId)) throw new HttpError(400, 'Choose a valid student.');
+    const student = await A.Student.findOne({ _id: data.studentId, ...branchFilter(req), status: 'ACTIVE' }).select('_id branchId').lean();
+    if (!student) throw new HttpError(404, 'Active student not found in this school branch.');
+    data.status = 'PENDING'; data.requestedAt ||= new Date();
+    return { data, branchId: student.branchId };
+  } }],
+  ['maintenance', O.MaintenanceRequest, 'MAINTENANCE', f('location', 'category', 'description', 'assignedStaffId', 'status', 'resolutionNotes', 'completedAt'), { readRoles: T, updateRoles: T, searchFields: ['location', 'category', 'description'], beforeCreate: maintenanceBeforeCreate, beforeUpdate: maintenanceBeforeUpdate }],
 ];
 for (const [path, Model, moduleKey, fields, opts = {}] of defs) router.use(`/${path}`, crudRouter({ Model, moduleKey, path, fields, ...opts }));
 export default router;

@@ -12,9 +12,9 @@ const sameEmail = (email) => ({ $regex: `^\\s*${esc(String(email).trim())}\\s*$`
 export async function teacherProfile(req) {
   if (req._teacherProfile !== undefined) return req._teacherProfile;
   const schoolId = req.user.schoolId;
-  let t = await Teacher.findOne({ schoolId, userId: req.user._id }).select('_id name branchId email').lean();
+  let t = await Teacher.findOne({ schoolId, userId: req.user._id }).select('_id name branchId email staffCategory').lean();
   if (!t && req.user.email) {
-    t = await Teacher.findOne({ schoolId, email: sameEmail(req.user.email), userId: { $in: [null, undefined] } }).select('_id name branchId email').lean();
+    t = await Teacher.findOne({ schoolId, email: sameEmail(req.user.email), userId: { $in: [null, undefined] } }).select('_id name branchId email staffCategory').lean();
     if (t) await Teacher.updateOne({ _id: t._id, schoolId }, { $set: { userId: req.user._id } });
   }
   return (req._teacherProfile = t || null);
@@ -27,10 +27,11 @@ export async function teacherProfile(req) {
 export async function teacherLogins(schoolId, teacherIds) {
   const ids = [...new Set((teacherIds || []).filter(Boolean).map(String))];
   if (!ids.length) return new Map();
-  const teachers = await Teacher.find({ schoolId, _id: { $in: ids } }).select('name email userId').lean();
+  const teachers = await Teacher.find({ schoolId, _id: { $in: ids } }).select('name email userId staffCategory').lean();
   const out = new Map();
   const needEmail = [];
   for (const t of teachers) {
+    if (t.staffCategory === 'OFFICE_STAFF') continue;
     if (t.userId) out.set(String(t._id), { teacherId: t._id, userId: t.userId, name: t.name });
     else if (t.email) needEmail.push(t);
   }
@@ -52,6 +53,7 @@ export async function teacherClassIds(req) {
   if (req.user.role === 'SCHOOL_ADMIN') return null;
   if (req.user.role !== 'TEACHER') return [];
   const [teacher, login] = await Promise.all([teacherProfile(req), User.findById(req.user._id).select('classIds').lean()]);
+  if (teacher?.staffCategory === 'OFFICE_STAFF') return [];
   let ids = (login?.classIds || []).map(String);
   if (teacher) {
     const subjectClassIds = await Subject.distinct('classId', { schoolId: req.user.schoolId, teacherId: teacher._id });

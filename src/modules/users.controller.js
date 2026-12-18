@@ -25,6 +25,16 @@ async function schoolClasses(schoolId, branchId, ids) {
   return classes.map((cls) => cls._id);
 }
 
+async function officeStaffProfile(schoolId, email, userId) {
+  const alternatives = [];
+  if (userId) alternatives.push({ userId });
+  if (email) {
+    const escaped = String(email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    alternatives.push({ email: { $regex: `^${escaped}$`, $options: 'i' } });
+  }
+  return alternatives.length ? Teacher.findOne({ schoolId, $or: alternatives }).select('staffCategory').lean() : null;
+}
+
 /** The Parent record behind a PARENT login; links an existing record with the same email, or creates one. */
 async function parentFor(user, { phone } = {}) {
   const schoolId = user.schoolId;
@@ -86,6 +96,7 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
   if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
   const selectedBranchId = branchId || req.user.branchId;
   const classIds = role === 'TEACHER' ? await schoolClasses(req.user.schoolId, selectedBranchId, req.body?.classIds || []) : [];
+  if (classIds.length && (await officeStaffProfile(req.user.schoolId, email, null))?.staffCategory === 'OFFICE_STAFF') throw new HttpError(400, 'Office Staff accounts cannot be assigned to teaching classes.');
   const u = await User.create({ name, email, password, role, schoolId: req.user.schoolId, branchId: selectedBranchId, classIds });
   let children = [];
   try {
@@ -147,7 +158,9 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
   if (branchId) { if (!isId(branchId) || !(await Branch.exists({ _id: branchId, schoolId: req.user.schoolId }))) throw new HttpError(400, 'Branch not found in your school.'); u.branchId = branchId; }
   if (classIds !== undefined) {
     if (u.role !== 'TEACHER') throw new HttpError(400, 'Classes can only be assigned to teacher logins.');
-    u.classIds = await schoolClasses(req.user.schoolId, u.branchId, classIds);
+    const selected = await schoolClasses(req.user.schoolId, u.branchId, classIds);
+    if (selected.length && (await officeStaffProfile(req.user.schoolId, u.email, u._id))?.staffCategory === 'OFFICE_STAFF') throw new HttpError(400, 'Office Staff accounts cannot be assigned to teaching classes.');
+    u.classIds = selected;
   }
   if (newPassword) { if (String(newPassword).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.'); u.password = newPassword; }
   await u.save();

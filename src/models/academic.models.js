@@ -38,6 +38,7 @@ export const Student = tenantModel('Student', {
 
 export const Teacher = tenantModel('Teacher', {
   name: { type: String, required: true }, staffId: { type: String, required: true },
+  staffCategory: { type: String, enum: ['TEACHER', 'OFFICE_STAFF'], default: 'TEACHER' }, photoUrl: String,
   phone: String, email: String, qualification: String, joiningDate: Date,
   experienceYears: { type: Number, min: 0 }, previousInstitutionCertificates: [{ certificateId: oid('TeacherDocument'), name: String, institution: String, year: Number, fileName: String, contentType: String, documentUrl: String }],
   guardianName: String, guardianPhone: String, maritalStatus: { type: String, enum: ['MARRIED', 'UNMARRIED'] },
@@ -57,7 +58,7 @@ export const Parent = tenantModel('Parent', {
 });
 
 export const Admission = tenantModel('Admission', {
-  applicantName: { type: String, required: true }, dob: Date, appliedClass: String, appliedGroup: String,
+  applicantName: { type: String, required: true }, photoUrl: String, dob: Date, appliedClass: String, appliedGroup: String,
   parentName: String, parentOccupation: String, guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
   status: { type: String, enum: ['APPLIED', 'SHORTLISTED', 'APPROVED', 'REJECTED', 'ENROLLED'], default: 'APPLIED' },
   studentId: oid('Student'),

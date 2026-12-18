@@ -10,6 +10,11 @@ const schoolSchema = new mongoose.Schema({
   state: { type: String, trim: true, default: '' },
   country: { type: String, trim: true, default: 'India' },
   status: { type: String, enum: ['ACTIVE', 'PENDING', 'SUSPENDED'], default: 'PENDING', index: true },
+  chatSettings: {
+    enabled: { type: Boolean, default: true },
+    parentTeacherEnabled: { type: Boolean, default: true },
+    parentSchoolEnabled: { type: Boolean, default: true },
+  },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 export default mongoose.model('School', schoolSchema);

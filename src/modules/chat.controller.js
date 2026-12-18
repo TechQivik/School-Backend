@@ -4,6 +4,7 @@
 import { ChatPost, ChatThread } from '../models/engage.models.js';
 import { ClassRoom, Parent, Student, Subject, Teacher } from '../models/academic.models.js';
 import User from '../models/User.js';
+import School from '../models/School.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { loadFamily } from '../utils/family.js';
@@ -16,6 +17,42 @@ const MAX_TEXT = 2000;
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
 const classLabel = (c) => (c ? `${c.name}${c.section ? ' - ' + c.section : ''}` : '');
 const isId = (v) => /^[a-f\d]{24}$/i.test(String(v || ''));
+const DEFAULT_CHAT_SETTINGS = { enabled: true, parentTeacherEnabled: true, parentSchoolEnabled: true };
+
+async function schoolChatSettings(schoolId) {
+  const school = await School.findById(schoolId).select('chatSettings').lean();
+  return { ...DEFAULT_CHAT_SETTINGS, ...(school?.chatSettings || {}) };
+}
+
+export const settings = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: { settings: await schoolChatSettings(req.user.schoolId) } });
+});
+
+export const saveSettings = asyncHandler(async (req, res) => {
+  const current = await schoolChatSettings(req.user.schoolId);
+  const next = { ...current };
+  for (const key of Object.keys(DEFAULT_CHAT_SETTINGS)) {
+    if (req.body?.[key] === undefined) continue;
+    if (typeof req.body[key] !== 'boolean') throw new HttpError(400, `${key} must be true or false.`);
+    next[key] = req.body[key];
+  }
+  const school = await School.findByIdAndUpdate(req.user.schoolId, { $set: { chatSettings: next } }, { new: true, runValidators: true }).select('chatSettings').lean();
+  if (!school) throw new HttpError(404, 'School not found.');
+  res.json({ success: true, data: { settings: { ...DEFAULT_CHAT_SETTINGS, ...(school.chatSettings || {}) } } });
+});
+
+export async function chatAccess(req, _res, next) {
+  try {
+    const config = await schoolChatSettings(req.user.schoolId);
+    if (!config.enabled) throw new HttpError(403, 'Chat is currently disabled by your School Admin.');
+    if (req.user.role === 'TEACHER') {
+      if (!config.parentTeacherEnabled) throw new HttpError(403, 'Parent–Teacher chat is currently disabled by your School Admin.');
+      if ((await teacherProfile(req))?.staffCategory === 'OFFICE_STAFF') throw new HttpError(403, 'Office Staff accounts cannot use Parent–Teacher chat.');
+    }
+    req.chatSettings = config;
+    next();
+  } catch (error) { next(error); }
+}
 
 /**
  * Who a parent may message, per child: the class teacher, the teachers of the child's subjects, teachers who were given
@@ -23,12 +60,30 @@ const isId = (v) => /^[a-f\d]{24}$/i.test(String(v || ''));
  */
 async function parentContacts(req) {
   const schoolId = req.user.schoolId;
+  const chatConfig = await schoolChatSettings(schoolId);
+  if (!chatConfig.enabled) return [];
   const family = await loadFamily(req);
   if (!family?.students?.length) return [];
   const classes = await ClassRoom.find({ schoolId, _id: { $in: family.classIds } }).select('name section classTeacherId').lean();
   const subjects = await Subject.find({ schoolId, classId: { $in: family.classIds }, teacherId: { $ne: null } }).select('name classId teacherId').lean();
-  const logins = await teacherLogins(schoolId, [...classes.map((c) => c.classTeacherId), ...subjects.map((s) => s.teacherId)]);
-  const classLogins = await User.find({ schoolId, role: 'TEACHER', isActive: { $ne: false }, classIds: { $in: family.classIds } }).select('name classIds').lean();
+  const assignedTeacherIds = [...new Set([...classes.map((c) => c.classTeacherId), ...subjects.map((s) => s.teacherId)].filter(Boolean).map(String))];
+  const teachingProfiles = await Teacher.find({ schoolId, _id: { $in: assignedTeacherIds }, staffCategory: { $ne: 'OFFICE_STAFF' } }).select('_id').lean();
+  const teachingIds = new Set(teachingProfiles.map((teacher) => String(teacher._id)));
+  const mappedLogins = await teacherLogins(schoolId, [...teachingIds]);
+  const activeTeachers = new Set((await User.find({
+    schoolId, role: 'TEACHER', isActive: { $ne: false },
+    _id: { $in: [...mappedLogins.values()].map((login) => login.userId) },
+  }).distinct('_id')).map(String));
+  const logins = new Map([...mappedLogins].filter(([, login]) => activeTeachers.has(String(login.userId))));
+  const classLogins = await User.find({ schoolId, role: 'TEACHER', isActive: { $ne: false }, classIds: { $in: family.classIds } }).select('name email classIds').lean();
+  const classLoginIds = classLogins.map((login) => login._id);
+  const classLoginEmails = classLogins.map((login) => login.email).filter(Boolean);
+  const officeProfiles = await Teacher.find({ schoolId, staffCategory: 'OFFICE_STAFF', $or: [
+    { userId: { $in: classLoginIds } },
+    { email: { $in: classLoginEmails.map((email) => new RegExp(`^${String(email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) } },
+  ] }).select('userId email').lean();
+  const officeIds = new Set(officeProfiles.map((teacher) => teacher.userId && String(teacher.userId)).filter(Boolean));
+  const officeEmails = new Set(officeProfiles.map((teacher) => String(teacher.email || '').trim().toLowerCase()).filter(Boolean));
   const admins = await User.find({ schoolId, role: 'SCHOOL_ADMIN', isActive: { $ne: false } }).select('name branchId').lean();
   const out = [];
   for (const child of family.students) {
@@ -41,14 +96,16 @@ async function parentContacts(req) {
       if (label && !c.subjects.includes(label)) c.subjects.push(label);
       byUser.set(k, c);
     };
-    if (cls?.classTeacherId) { const l = logins.get(String(cls.classTeacherId)); if (l) add(l.userId, l.name, 'Class teacher', l.teacherId); }
-    for (const sub of subjects.filter((x) => String(x.classId) === String(child.classId))) {
-      const l = logins.get(String(sub.teacherId));
-      if (l) add(l.userId, l.name, sub.name.replace(/\b\w/g, (m) => m.toUpperCase()), l.teacherId);
+    if (chatConfig.parentTeacherEnabled) {
+      if (cls?.classTeacherId) { const l = logins.get(String(cls.classTeacherId)); if (l) add(l.userId, l.name, 'Class teacher', l.teacherId); }
+      for (const sub of subjects.filter((x) => String(x.classId) === String(child.classId) && teachingIds.has(String(x.teacherId)))) {
+        const l = logins.get(String(sub.teacherId));
+        if (l) add(l.userId, l.name, sub.name.replace(/\b\w/g, (m) => m.toUpperCase()), l.teacherId);
+      }
+      for (const u of classLogins.filter((x) => !officeIds.has(String(x._id)) && !officeEmails.has(String(x.email || '').trim().toLowerCase()) && (x.classIds || []).some((id) => String(id) === String(child.classId)))) if (!byUser.has(String(u._id))) add(u._id, u.name, 'Teacher');
     }
-    for (const u of classLogins.filter((x) => (x.classIds || []).some((id) => String(id) === String(child.classId)))) if (!byUser.has(String(u._id))) add(u._id, u.name, 'Teacher');
     const out1 = [...byUser.values()].map((c) => ({ ...c, subjects: c.subjects.length ? c.subjects : ['Teacher'] }));
-    const admin = admins.find((a) => child.branchId && String(a.branchId) === String(child.branchId)) || admins[0];
+    const admin = chatConfig.parentSchoolEnabled ? admins.find((a) => child.branchId && String(a.branchId) === String(child.branchId)) || admins[0] : null;
     if (admin) out1.push({ studentId: child._id, studentName: child.name, className: classLabel(cls), teacherUserId: admin._id, name: 'School office', office: true, subjects: [`School Admin · ${admin.name}`] });
     out.push(...out1);
   }
@@ -57,18 +114,23 @@ async function parentContacts(req) {
 
 /** Parents a teacher may message: parents (with an app login) of active students in the teacher's classes. */
 async function teacherContacts(req, onlyStudentId) {
+  if (!(await schoolChatSettings(req.user.schoolId)).parentTeacherEnabled) return [];
   const schoolId = req.user.schoolId;
   const ids = await teacherClassIds(req);
   if (ids !== null && !ids.length) return [];
   const q = { schoolId, status: 'ACTIVE', ...(ids === null ? {} : { classId: { $in: ids } }), ...(onlyStudentId ? { _id: onlyStudentId } : {}) };
   const students = await Student.find(q).select('name rollNo classId parentIds').limit(2000).lean();
   const parents = await Parent.find({ schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) }, userId: { $ne: null } }).select('name phone userId').lean();
+  const activeParents = new Set((await User.find({
+    schoolId, role: 'PARENT', isActive: { $ne: false },
+    _id: { $in: parents.map((parent) => parent.userId) },
+  }).distinct('_id')).map(String));
   const classes = await ClassRoom.find({ schoolId, _id: { $in: [...new Set(students.map((s) => String(s.classId)))] } }).select('name section').lean();
   const pById = new Map(parents.map((p) => [String(p._id), p]));
   const out = [];
   for (const s of students) for (const pid of s.parentIds || []) {
     const p = pById.get(String(pid));
-    if (p) out.push({ studentId: s._id, studentName: s.name, rollNo: s.rollNo, className: classLabel(classes.find((c) => String(c._id) === String(s.classId))), parentUserId: p.userId, name: p.name });
+    if (p && activeParents.has(String(p.userId))) out.push({ studentId: s._id, studentName: s.name, rollNo: s.rollNo, className: classLabel(classes.find((c) => String(c._id) === String(s.classId))), parentUserId: p.userId, name: p.name });
   }
   return out.sort((a, b) => a.className.localeCompare(b.className) || (Number(a.rollNo) || 999) - (Number(b.rollNo) || 999));
 }
@@ -122,7 +184,12 @@ async function decorate(threads, req) {
 export const threads = asyncHandler(async (req, res) => {
   const list = await ChatThread.find({ schoolId: req.user.schoolId, ...mine(req) }).sort({ lastAt: -1, updatedAt: -1 }).limit(300).lean();
   if (req.user.role === 'SCHOOL_ADMIN') list.sort((a, b) => Number(isOfficeMember(req, b)) - Number(isOfficeMember(req, a)));
-  res.json({ success: true, data: { items: await decorate(list, req) } });
+  let items = await decorate(list, req);
+  if (req.user.role === 'PARENT') {
+    const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
+    items = items.filter((thread) => thread.office ? config.parentSchoolEnabled : config.parentTeacherEnabled);
+  }
+  res.json({ success: true, data: { items } });
 });
 
 // GET /school/chat/unread
@@ -130,7 +197,14 @@ export const unread = asyncHandler(async (req, res) => {
   if (!['PARENT', 'TEACHER', 'SCHOOL_ADMIN'].includes(req.user.role)) return res.json({ success: true, data: { count: 0 } });
   const key = req.user.role === 'PARENT' ? 'unreadParent' : 'unreadTeacher';
   const who = req.user.role === 'PARENT' ? { parentUserId: req.user._id } : { teacherUserId: req.user._id };
-  const list = await ChatThread.find({ schoolId: req.user.schoolId, ...who, [key]: { $gt: 0 } }).select(key).lean();
+  let list = await ChatThread.find({ schoolId: req.user.schoolId, ...who, [key]: { $gt: 0 } }).select(`${key} teacherUserId`).lean();
+  if (req.user.role === 'PARENT') {
+    const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
+    if (!config.parentSchoolEnabled || !config.parentTeacherEnabled) {
+      const admins = await User.find({ schoolId: req.user.schoolId, role: 'SCHOOL_ADMIN' }).distinct('_id');
+      list = list.filter((thread) => admins.some((id) => String(id) === String(thread.teacherUserId)) ? config.parentSchoolEnabled : config.parentTeacherEnabled);
+    }
+  }
   res.json({ success: true, data: { count: list.reduce((a, t) => a + (t[key] || 0), 0) } });
 });
 
@@ -164,6 +238,13 @@ async function loadThread(req) {
   if (!isId(req.params.id)) throw new HttpError(404, 'Chat not found.');
   const t = await ChatThread.findOne({ _id: req.params.id, schoolId: req.user.schoolId, ...mine(req) }).lean();
   if (!t) throw new HttpError(404, 'Chat not found.');
+  const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
+  if (req.user.role === 'PARENT') {
+    const officeUser = await User.exists({ _id: t.teacherUserId, schoolId: req.user.schoolId, role: 'SCHOOL_ADMIN' });
+    if (officeUser ? !config.parentSchoolEnabled : !config.parentTeacherEnabled) throw new HttpError(403, 'This chat channel is currently disabled by your School Admin.');
+  }
+  if (req.user.role === 'TEACHER' && !config.parentTeacherEnabled) throw new HttpError(403, 'Parent–Teacher chat is currently disabled by your School Admin.');
+  if (req.user.role === 'SCHOOL_ADMIN' && String(t.teacherUserId) === String(req.user._id) && !config.parentSchoolEnabled) throw new HttpError(403, 'Parent–School Administration chat is currently disabled by your School Admin.');
   return t;
 }
 
@@ -171,10 +252,20 @@ async function loadThread(req) {
 export const messages = asyncHandler(async (req, res) => {
   const t = await loadThread(req);
   const q = { schoolId: req.user.schoolId, threadId: t._id };
-  if (req.query.after) q.createdAt = { $gt: new Date(req.query.after) };
+  if (req.query.beforeId) {
+    if (!isId(req.query.beforeId)) throw new HttpError(400, 'Invalid message cursor.');
+    const cursor = await ChatPost.findOne({ _id: req.query.beforeId, schoolId: req.user.schoolId, threadId: t._id }).select('_id createdAt').lean();
+    if (!cursor) throw new HttpError(400, 'Invalid message cursor.');
+    q.$or = [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor._id } }];
+  } else if (req.query.afterId) {
+    if (!isId(req.query.afterId)) throw new HttpError(400, 'Invalid message cursor.');
+    const cursor = await ChatPost.findOne({ _id: req.query.afterId, schoolId: req.user.schoolId, threadId: t._id }).select('_id createdAt').lean();
+    if (!cursor) throw new HttpError(400, 'Invalid message cursor.');
+    q.$or = [{ createdAt: { $gt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $gt: cursor._id } }];
+  } else if (req.query.after) q.createdAt = { $gt: new Date(req.query.after) };
   else if (req.query.before) q.createdAt = { $lt: new Date(req.query.before) };
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
-  const rows = (await ChatPost.find(q).sort({ createdAt: -1 }).limit(limit).lean()).reverse();
+  const rows = (await ChatPost.find(q).sort({ createdAt: -1, _id: -1 }).limit(limit).lean()).reverse();
   if (req.user.role === 'PARENT' && t.unreadParent) await ChatThread.updateOne({ _id: t._id }, { $set: { unreadParent: 0 } });
   if ((req.user.role === 'TEACHER' || isOfficeMember(req, t)) && t.unreadTeacher) await ChatThread.updateOne({ _id: t._id }, { $set: { unreadTeacher: 0 } });
   // the other side's unread count tells this side which of its own messages are still unread

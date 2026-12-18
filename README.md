@@ -1,5 +1,5 @@
 # SchoolFlow backend (Phase 2)
- 
+
 Node.js + Express + MongoDB API for the SchoolFlow multi-school SaaS.
 
 ## Requirements
@@ -58,6 +58,20 @@ Active module screens appear as child navigation items for subscribed schools an
 School notification read state can be updated with `PATCH /api/v1/school/notifications/:id/read`. The authenticated user can only mark a notice read if it is available to their school, branch and role.
 
 Transport routes can bill monthly or by term. Monthly invoice requests use `{ "billingType": "MONTHLY", "month": "2026-12" }`; term requests use `{ "billingType": "TERM", "term": "TERM_1" }` (or `TERM_2` / `TERM_3`). Route records store the relevant monthly or per-term fee.
+
+### School operations
+- Student, admission, and staff profile images accept PNG/JPG/JPEG data URLs up to 200 KB. Approved admissions transfer their photo to the student record when enrolled.
+- `GET /api/v1/school/attendance/summary.pdf?classId=...&from=YYYY-MM-DD&to=YYYY-MM-DD` downloads the selected class's student attendance summary as a PDF (date range limited to one year).
+- Extra Sessions (`EXTRA_SESSIONS`) supports academic/non-academic recurring schedules, class/section and student mapping, staff in-charge, and cancellation. The existing per-minute Worker cron creates idempotent parent reminders five minutes before each active session.
+- Visitor Management (`VISITORS`), Gate Passes (`GATE_PASSES`), and School Maintenance (`MAINTENANCE`) are tenant- and branch-scoped school modules. Gate pass decisions are recorded with approver and timestamp; maintenance and visitor updates retain their history.
+- Add these module keys to the relevant subscription plan to grant schools access.
+
+### Parent–school live chat
+- The `CHAT` plan module exposes the same conversation history to the Web and mobile apps. Parents can start conversations with their child's assigned class/subject teachers or the School office; teachers can start conversations with parents of students in their assigned classes.
+- The School Admin manages the `enabled`, `parentTeacherEnabled`, and `parentSchoolEnabled` flags through `GET/PUT /api/v1/school/chat/settings`. Disabled channels are enforced by the API, not only hidden in the UI.
+- `GET /api/v1/school/chat/threads/:id/messages?afterId=<messageId>` returns new messages after a cursor; `beforeId=<messageId>` pages older history. Web and mobile clients poll while a conversation is open, so a refresh is not required. The legacy `after` timestamp query remains supported.
+- New message pushes use the existing Firebase device-token delivery path (`POST /api/v1/school/devices`). Configure Firebase credentials for the backend and native Firebase/APNs setup for the Capacitor app to receive background mobile notifications.
+- Chat routes require the school's `CHAT` subscription entitlement and the role's `View` / `Create` permissions.
 
 ### Create school request example
 ```json

@@ -8,7 +8,7 @@ const ok=(c,m,x)=>{ if(c){pass++;} else {fail++; console.log('  FAIL:',m, x?JSON
 const SA=client('sa'), AD=client('ad'), TE=client('te'), PA=client('pa');
 let r;
 r=await SA('/auth/super-admin/login',{method:'POST',body:{email:'owner@test.app',password:'SuperSecret#2026x'}}); ok(r.s===200,'SA login',r.j);
-const mods=['STUDENTS','TEACHERS','ACADEMIC_YEAR','STUDENT_ATTENDANCE','FEES','EXAMS','REPORTS','MULTI_BRANCH','HOMEWORK','LEAVE'];
+const mods=['STUDENTS','TEACHERS','ACADEMIC_YEAR','STUDENT_ATTENDANCE','FEES','EXAMS','REPORTS','MULTI_BRANCH','HOMEWORK','LEAVE','EXTRA_SESSIONS','VISITORS','GATE_PASSES','MAINTENANCE'];
 r=await SA('/plans',{method:'POST',body:{name:'Gold',code:'GOLD',price:5000,maxBranches:3,maxStudents:200,modules:mods}}); const plan=r.d.plan; ok(r.s===201,'create plan');
 r=await SA('/plans/'+plan._id,{method:'PATCH',body:{price:6000}}); ok(r.d.plan.price===6000,'edit plan');
 r=await SA('/schools',{method:'POST',body:{name:'Green Valley',code:'gv1',city:'Madurai',adminName:'GV Admin',adminEmail:'gv@test.app',adminPassword:'GvAdminPass#1',planId:plan._id}}); ok(r.s===201,'create school',r.j); const school=r.d.school, branch=r.d.branch;
@@ -37,11 +37,14 @@ r=await AD('/school/academic-years',{method:'POST',body:{branchId:branch._id,nam
 r=await AD('/school/academic-years/'+ay._id,{method:'PATCH',body:{name:'2026-2027',schoolId:'hack'}}); ok(r.d.item.name==='2026-2027'&&String(r.d.item.schoolId)===String(school._id),'edit AY; tenant id not overridable');
 r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'Grade 5',section:'A',board:'CBSE',academicYearId:ay._id}}); const cls=r.d.item; ok(r.s===201,'class');
 r=await AD('/school/students',{method:'POST',body:{branchId:branch._id,admissionNo:'A001',name:'Arun',classId:cls._id}}); const stu=r.d.item; ok(r.s===201,'student');
+r=await AD('/school/students/'+stu._id,{method:'PATCH',body:{photoUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII='}}); ok(r.s===200&&r.d.item.photoUrl.startsWith('data:image/png;'),'student profile image accepted');
+r=await AD('/school/students/'+stu._id,{method:'PATCH',body:{photoUrl:`data:image/png;base64,${Buffer.alloc(200*1024+1).toString('base64')}`}}); ok(r.s===400,'profile image above 200 KB rejected');
 r=await AD('/school/students',{method:'POST',body:{branchId:branch._id,admissionNo:'A002',name:'Bala',classId:cls._id}}); const stu2=r.d.item; ok(r.s===201,'student 2');
 r=await AD('/school/students/'+stu._id,{method:'PATCH',body:{name:'Arun K'}}); ok(r.d.item.name==='Arun K','edit student');
 r=await AD('/school/transport-routes'); ok(r.s===403,'module not in plan => 403');
 r=await AD('/school/attendance/mark',{method:'POST',body:{type:'STUDENT',date:'2026-12-01',classId:cls._id,branchId:branch._id,records:[{personId:stu._id,status:'PRESENT'}]}}); ok(r.s===200,'attendance',r.j);
 r=await AD('/school/attendance/summary?from=2026-12-01&to=2026-12-31&classId='+cls._id); ok(r.s===200&&Object.keys(r.d.summary).length===1,'attendance summary',r.j);
+{ const response=await fetch(B+'/school/attendance/summary.pdf?classId='+cls._id+'&from=2026-12-01&to=2026-12-31',{headers:{cookie:jar.ad}}); const bytes=new Uint8Array(await response.arrayBuffer()); ok(response.status===200&&new TextDecoder().decode(bytes.slice(0,5))==='%PDF-','class attendance PDF export',response.status); }
 r=await AD('/school/fee-structures',{method:'POST',body:{branchId:branch._id,name:'T1',academicYearId:ay._id,classId:cls._id,components:[{title:'Tuition',amount:1000,dueDate:'2026-12-31'}]}}); const fs=r.d.item; ok(r.s===201,'fee structure');
 r=await AD('/school/fee-structures/'+fs._id+'/generate',{method:'POST'}); ok(r.s===200,'generate invoices');
 r=await AD('/school/fee-invoices'); ok(r.d.items.length===2,'2 invoices'); const inv=r.d.items.find(i=>String(i.studentId)===String(stu._id));
@@ -129,7 +132,14 @@ r=await SA('/school/dashboard'); ok(r.s===403,'super admin has no school dashboa
 // ---- text clean-up, leave applicant picker, timetable times
 r=await AD('/school/classes',{method:'POST',body:{branchId:branch._id,name:'grade 7',section:'b',board:'CBSE',academicYearId:ay._id}}); ok(r.s===201&&r.d.item.name==='Grade 7'&&r.d.item.section==='B','class name/section auto-capitalised',r.d?.item);
 const c7=r.d.item;
-r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'stf9',name:'nirmala devi'}}); ok(r.s===201&&r.d.item.name==='Nirmala Devi','teacher name capitalised',r.d?.item); const tch=r.d.item;
+r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'stf9',name:'nirmala devi',staffCategory:'TEACHER',photoUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII='}}); ok(r.s===201&&r.d.item.name==='Nirmala Devi'&&r.d.item.staffCategory==='TEACHER'&&r.d.item.photoUrl,'teacher category and profile image saved',r.d?.item); const tch=r.d.item;
+ r=await AD('/school/extra-sessions',{method:'POST',body:{branchId:branch._id,category:'ACADEMIC',name:'Abacus',classIds:[cls._id],studentIds:[stu._id],staffId:tch._id,daysOfWeek:['MONDAY'],startTime:'15:00',endTime:'16:00',durationMinutes:60}}); ok(r.s===201&&r.d.item.studentIds.length===1,'extra session maps students and staff',r.j);
+ r=await AD('/school/visitors',{method:'POST',body:{branchId:branch._id,name:'Visitor One',purpose:'Meeting',personToVisit:'Principal'}}); const visitor=r.d.item; ok(r.s===201&&visitor.history.length===1,'visitor record starts an audit history');
+ r=await AD('/school/visitors/'+visitor._id,{method:'PATCH',body:{status:'ON_CAMPUS'}}); ok(r.s===200&&r.d.item.entryAt&&r.d.item.history.length===2,'visitor entry time and history are recorded');
+ r=await AD('/school/gate-passes',{method:'POST',body:{branchId:branch._id,studentId:stu._id,reason:'Medical appointment'}}); const gatePass=r.d.item; ok(r.s===201&&gatePass.status==='PENDING','gate pass starts pending approval');
+ r=await AD('/school/gate-passes/'+gatePass._id+'/decision',{method:'PATCH',body:{status:'APPROVED',decisionNote:'Verified'}}); ok(r.s===200&&r.d.item.status==='APPROVED'&&r.d.item.decidedBy,'gate pass approval is audited');
+ r=await AD('/school/maintenance',{method:'POST',body:{branchId:branch._id,location:'Room 5',category:'ELECTRICAL',description:'Replace light',assignedStaffId:tch._id}}); const maintenance=r.d.item; ok(r.s===201&&maintenance.history.length===1,'maintenance request and history are created');
+ r=await AD('/school/maintenance/'+maintenance._id,{method:'PATCH',body:{status:'COMPLETED',resolutionNotes:'Light replaced'}}); ok(r.s===200&&r.d.item.completedAt&&r.d.item.history.length===2,'maintenance completion is tracked');
 r=await AD('/school/students',{method:'POST',body:{branchId:branch._id,admissionNo:'L1',name:'kumar raja',classId:c7._id}}); ok(r.s===201&&r.d.item.name==='Kumar Raja','student name capitalised'); const lst=r.d.item;
 r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STUDENT',applicantId:lst._id,fromDate:'2026-12-10',toDate:'2026-12-11',reason:'fever'}}); ok(r.s===201&&r.d.item.applicantName==='Kumar Raja'&&String(r.d.item.classId)===String(c7._id)&&String(r.d.item.academicYearId)===String(ay._id)&&r.d.item.reason==='Fever'&&r.d.item.status==='PENDING','student leave: name/class/year derived',r.j);
 r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:tch._id,fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===201&&r.d.item.applicantName==='Nirmala Devi'&&String(r.d.item.academicYearId)===String(ay._id)&&!r.d.item.classId,'staff leave: name + current year',r.j);

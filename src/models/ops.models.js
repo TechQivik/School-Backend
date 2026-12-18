@@ -83,6 +83,35 @@ export const Feedback = tenantModel('Feedback', {
 });
 export const ChatMessage = tenantModel('ChatMessage', { fromUserId: oid('User', { required: true }), toUserId: oid('User', { required: true }), text: { type: String, required: true } });
 export const Meeting = tenantModel('Meeting', { title: { type: String, required: true }, scheduledAt: Date, link: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS'], default: 'ALL' }, notificationId: oid('Notification') });
+export const ExtraSession = tenantModel('ExtraSession', {
+  category: { type: String, enum: ['ACADEMIC', 'NON_ACADEMIC'], required: true },
+  name: { type: String, required: true, trim: true },
+  classIds: [oid('ClassRoom')],
+  studentIds: [oid('Student')],
+  staffId: oid('Teacher'),
+  daysOfWeek: [{ type: String, enum: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] }],
+  startTime: { type: String, required: true },
+  endTime: { type: String, required: true },
+  durationMinutes: { type: Number, min: 1, required: true },
+  status: { type: String, enum: ['ACTIVE', 'CANCELLED'], default: 'ACTIVE' },
+});
+export const Visitor = tenantModel('Visitor', {
+  name: { type: String, required: true, trim: true }, phone: String, purpose: { type: String, required: true },
+  personToVisit: String, visitedStaffId: oid('Teacher'), entryAt: Date, exitAt: Date, status: { type: String, enum: ['EXPECTED', 'ON_CAMPUS', 'CHECKED_OUT'], default: 'EXPECTED' },
+  history: [{ action: String, at: Date, by: oid('User'), note: String, _id: false }],
+});
+export const GatePass = tenantModel('GatePass', {
+  studentId: oid('Student', { required: true }), reason: { type: String, required: true },
+  requestedAt: { type: Date, default: Date.now }, status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
+  decidedBy: oid('User'), decidedAt: Date, decisionNote: String, exitAt: Date, returnAt: Date,
+});
+export const MaintenanceRequest = tenantModel('MaintenanceRequest', {
+  location: { type: String, required: true }, category: { type: String, required: true },
+  description: { type: String, required: true }, assignedStaffId: oid('Teacher'),
+  status: { type: String, enum: ['PENDING', 'IN_PROGRESS', 'COMPLETED'], default: 'PENDING' },
+  resolutionNotes: String, completedAt: Date,
+  history: [{ status: String, at: Date, by: oid('User'), note: String, _id: false }],
+});
 
 // Extra-curricular: one record per student per activity / event they took part in.
 export const EXTRA_CATEGORIES = ['SPORTS', 'ARTS', 'MUSIC', 'DANCE', 'CLUBS', 'NCC_NSS', 'COMPETITION', 'OTHER'];

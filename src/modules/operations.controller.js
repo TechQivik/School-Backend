@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import Branch from '../models/Branch.js';
 import School from '../models/School.js';
 import { buildInvoicePdf } from '../utils/invoicePdf.js';
+import { Pdf } from '../utils/pdf.js';
 import { validateRecord } from '../utils/validation.js';
 import { normalizeRecord, sessionsOf, statusOf } from '../utils/attendance.js';
 import HttpError from '../utils/httpError.js';
@@ -64,6 +65,64 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
   }
   for (const v of Object.values(byPerson)) v.percentage = +(((v.FORENOON_PRESENT + v.AFTERNOON_PRESENT) / (2 * v.total)) * 100).toFixed(1);
   res.json({ success: true, data: { summary: byPerson } });
+});
+
+export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
+  const { classId, from, to } = req.query;
+  if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'Choose a class before downloading the report.');
+  if (!from || !to || Number.isNaN(new Date(from).getTime()) || Number.isNaN(new Date(to).getTime())) throw new HttpError(400, 'Choose a valid date range.');
+  const start = day(from), end = day(to);
+  if (end < start) throw new HttpError(400, 'The end date cannot be before the start date.');
+  if (end.getTime() - start.getTime() > 366 * 864e5) throw new HttpError(400, 'Attendance PDF date ranges cannot exceed one year.');
+  const cls = await ClassRoom.findOne({ _id: classId, ...branchFilter(req) }).select('name section branchId').lean();
+  if (!cls) throw new HttpError(404, 'Class not found.');
+  const [students, sheets] = await Promise.all([
+    Student.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('name admissionNo').lean(),
+    Attendance.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, type: 'STUDENT', date: { $gte: start, $lte: end } }).select('date records').lean(),
+  ]);
+  const totals = new Map();
+  for (const sheet of sheets) for (const record of sheet.records || []) {
+    const sessions = sessionsOf(record), status = statusOf(sessions), id = String(record.personId);
+    const count = totals.get(id) || { PRESENT: 0, ABSENT: 0, PARTIAL: 0, FORENOON_PRESENT: 0, AFTERNOON_PRESENT: 0, total: 0 };
+    count[status]++; count.total++;
+    if (sessions.fn) count.FORENOON_PRESENT++;
+    if (sessions.an) count.AFTERNOON_PRESENT++;
+    totals.set(id, count);
+  }
+  const pdf = new Pdf();
+  const className = `${cls.name}${cls.section ? ` ${cls.section}` : ''}`;
+  const dateLabel = value => new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+  let y = 116;
+  const header = () => {
+    pdf.text(36, 44, 'STUDENT ATTENDANCE SUMMARY', { size: 15, bold: true, color: [20, 71, 230] });
+    pdf.text(36, 66, `Class: ${className}`, { size: 11, bold: true });
+    pdf.text(36, 84, `Period: ${dateLabel(start)} to ${dateLabel(end)}`, { size: 10, color: [71, 85, 105] });
+    pdf.line(36, 98, 559, 98, [210, 219, 232]);
+    pdf.text(36, 110, 'Student', { size: 9, bold: true });
+    pdf.text(330, 110, 'Present', { size: 9, bold: true, align: 'center' });
+    pdf.text(380, 110, 'Absent', { size: 9, bold: true, align: 'center' });
+    pdf.text(430, 110, 'Partial', { size: 9, bold: true, align: 'center' });
+    pdf.text(480, 110, 'Marked', { size: 9, bold: true, align: 'center' });
+    pdf.text(559, 110, 'Attendance %', { size: 9, bold: true, align: 'right' });
+  };
+  header();
+  for (const student of students) {
+    if (y > 790) { pdf.addPage(); y = 56; header(); y = 116; }
+    const count = totals.get(String(student._id)) || { PRESENT: 0, ABSENT: 0, PARTIAL: 0, FORENOON_PRESENT: 0, AFTERNOON_PRESENT: 0, total: 0 };
+    const percentage = count.total ? `${(((count.FORENOON_PRESENT + count.AFTERNOON_PRESENT) / (2 * count.total)) * 100).toFixed(1)}%` : '—';
+    pdf.text(36, y, `${student.name}${student.admissionNo ? ` (${student.admissionNo})` : ''}`.slice(0, 60), { size: 9 });
+    pdf.text(330, y, count.PRESENT, { size: 9, align: 'center' });
+    pdf.text(380, y, count.ABSENT, { size: 9, align: 'center' });
+    pdf.text(430, y, count.PARTIAL, { size: 9, align: 'center' });
+    pdf.text(480, y, count.total, { size: 9, align: 'center' });
+    pdf.text(559, y, percentage, { size: 9, align: 'right' });
+    pdf.line(36, y + 7, 559, y + 7, [235, 239, 245]);
+    y += 22;
+  }
+  const safeClass = className.replace(/[^a-z0-9-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="student-attendance-${safeClass}-${from}-${to}.pdf"`);
+  res.send(pdf.build());
 });
 
 // ---- Leave: approving a STUDENT/STAFF leave
@@ -150,7 +209,7 @@ export const enrollAdmission = asyncHandler(async (req, res) => {
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
   await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId,
-    parentName: adm.parentName, parentOccupation: adm.parentOccupation, guardianName: adm.guardianName, parentPhone: adm.phone, createdBy: req.user._id });
+    photoUrl: adm.photoUrl, parentName: adm.parentName, parentOccupation: adm.parentOccupation, guardianName: adm.guardianName, parentPhone: adm.phone, createdBy: req.user._id });
   await syncStudentParent(student);
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
