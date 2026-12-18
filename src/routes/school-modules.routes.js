@@ -32,6 +32,7 @@ import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import Module from '../models/Module.js';
+import School from '../models/School.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
 
@@ -175,11 +176,11 @@ router.get('/tenant', async (req, res, next) => { try {
   const modules = [...req.tenant.modules];
   const [rows, school] = await Promise.all([
     Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean(),
-    School.findById(req.user.schoolId).select('name theme').lean(),
+    School.findById(req.user.schoolId).select('name theme branding').lean(),
   ]);
   const moduleLabels = Object.fromEntries(rows.map(({ key, name }) => [key, name]));
   const moduleScreens = Object.fromEntries(rows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
-  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
+  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', branding: school?.branding || {}, endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
 } catch (e) { next(e); } });
 
 // Users & roles

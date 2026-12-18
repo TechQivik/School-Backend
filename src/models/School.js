@@ -10,6 +10,11 @@ const schoolSchema = new mongoose.Schema({
   state: { type: String, trim: true, default: '' },
   country: { type: String, trim: true, default: 'India' },
   theme: { type: String, enum: ['BLUE', 'GREEN', 'VIOLET', 'ROSE', 'AMBER'], default: 'BLUE' },
+  branding: {
+    buttonColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '' },
+    textColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '' },
+    backgroundColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '' },
+  },
   status: { type: String, enum: ['ACTIVE', 'PENDING', 'SUSPENDED'], default: 'PENDING', index: true },
   chatSettings: {
     enabled: { type: Boolean, default: true },

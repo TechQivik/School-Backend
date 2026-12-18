@@ -47,13 +47,13 @@ export const changePassword = asyncHandler(async (req, res) => {
 
 // ---- School Admin: own school profile
 export const readSchoolProfile = asyncHandler(async (req, res) => {
-  const school = await School.findById(req.user.schoolId).select('name code email phone address city state country theme').lean();
+  const school = await School.findById(req.user.schoolId).select('name code email phone address city state country').lean();
   res.json({ success: true, data: { school } });
 });
 export const saveSchoolProfile = asyncHandler(async (req, res) => {
-  const allowed = ['name', 'email', 'phone', 'address', 'city', 'state', 'country', 'theme'];
+  const allowed = ['name', 'email', 'phone', 'address', 'city', 'state', 'country'];
   const update = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
   if (update.name !== undefined && !String(update.name).trim()) throw new HttpError(400, 'School name is required.');
-  const school = await School.findByIdAndUpdate(req.user.schoolId, update, { returnDocument: 'after', runValidators: true }).select('name code email phone address city state country theme');
+  const school = await School.findByIdAndUpdate(req.user.schoolId, update, { returnDocument: 'after', runValidators: true }).select('name code email phone address city state country');
   res.json({ success: true, data: { school } });
 });

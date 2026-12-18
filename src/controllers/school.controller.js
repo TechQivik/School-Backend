@@ -9,6 +9,19 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { syncSchoolSubscriptions } from '../utils/subscriptions.js';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const THEMES = ['BLUE', 'GREEN', 'VIOLET', 'ROSE', 'AMBER'];
+const BRANDING_COLORS = ['buttonColor', 'textColor', 'backgroundColor'];
+function cleanBranding(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'School branding must be an object.');
+  const branding = {};
+  for (const key of BRANDING_COLORS) {
+    if (value[key] === undefined) continue;
+    if (typeof value[key] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value[key])) throw new HttpError(400, `Enter a valid hex colour for ${key}.`);
+    branding[key] = value[key];
+  }
+  return branding;
+}
 
 export const listSchools = asyncHandler(async (req, res) => {
   const { search = '', status, page = 1, limit = 20 } = req.query;
@@ -29,7 +42,9 @@ export const listSchools = asyncHandler(async (req, res) => {
 });
 
 export const createSchool = asyncHandler(async (req, res) => {
-  const { name, code, email = '', phone = '', address = '', city = '', state = '', country = 'India', adminName, adminEmail, adminPassword, planId, branchName, branchCode } = req.body || {};
+  const { name, code, email = '', phone = '', address = '', city = '', state = '', country = 'India', adminName, adminEmail, adminPassword, planId, branchName, branchCode, theme = 'BLUE' } = req.body || {};
+  const branding = cleanBranding(req.body?.branding);
+  if (!THEMES.includes(theme)) throw new HttpError(400, 'Choose a valid school UI template.');
   if (!name || !code || !adminName || !adminEmail || !adminPassword || !planId) {
     throw new HttpError(400, 'School name, code, admin details and subscription plan are required.');
   }
@@ -39,7 +54,7 @@ export const createSchool = asyncHandler(async (req, res) => {
   const normalizedAdminEmail = String(adminEmail).toLowerCase().trim();
   if (await User.exists({ email: normalizedAdminEmail })) throw new HttpError(409, 'This admin email is already registered.');
 
-  const school = await School.create({ name, code, email, phone, address, city, state, country, status: 'ACTIVE', createdBy: req.user._id });
+  const school = await School.create({ name, code, email, phone, address, city, state, country, theme, ...(branding ? { branding } : {}), status: 'ACTIVE', createdBy: req.user._id });
   try {
     const branch = await Branch.create({
       schoolId: school._id,
@@ -100,12 +115,16 @@ export const updateSchoolStatus = asyncHandler(async (req, res) => {
 });
 
 export const updateSchool = asyncHandler(async (req, res) => {
-  const allowed = ['name', 'email', 'phone', 'address', 'city', 'state', 'country'];
+  const allowed = ['name', 'email', 'phone', 'address', 'city', 'state', 'country', 'theme'];
   const update = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => allowed.includes(k)));
+  if (update.theme !== undefined && !THEMES.includes(update.theme)) throw new HttpError(400, 'Choose a valid school UI template.');
+  const branding = cleanBranding(req.body?.branding);
+  if (branding) update.branding = { ...branding };
   if (!Object.keys(update).length) throw new HttpError(400, 'No valid fields supplied.');
   if (update.name !== undefined && !String(update.name).trim()) throw new HttpError(400, 'School name is required.');
   const school = await School.findById(req.params.id);
   if (!school) throw new HttpError(404, 'School not found.');
+  if (update.branding) update.branding = { ...(school.branding || {}), ...update.branding };
   Object.assign(school, update);
   await school.validate();
   const { adminName, adminEmail, adminPassword } = req.body || {};
