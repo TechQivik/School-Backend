@@ -110,9 +110,17 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
 });
 
 export const listSchoolUsers = asyncHandler(async (req, res) => {
-  const items = await User.find({ schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) }).select('name email role branchId classIds isActive lastLoginAt').populate('classIds', 'name section').lean();
+  const filter = { schoolId: req.user.schoolId, ...(req.query.role ? { role: req.query.role } : {}) };
+  const page = Math.max(1, Number(req.query.page) || 1), limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+  const [items, total] = await Promise.all([
+    User.find(filter).select('name email role branchId classIds isActive lastLoginAt').populate('classIds', 'name section').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    User.countDocuments(filter),
+  ]);
   const kids = await childrenByUser(req.user.schoolId, items);
-  res.json({ success: true, data: { items: items.map((u) => (u.role === 'PARENT' || u.role === 'STUDENT' ? { ...u, children: kids.get(String(u._id)) || [] } : u)) } });
+  res.json({ success: true, data: {
+    items: items.map((u) => (u.role === 'PARENT' || u.role === 'STUDENT' ? { ...u, children: kids.get(String(u._id)) || [] } : u)),
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+  } });
 });
 
 export const setUserActive = asyncHandler(async (req, res) => {

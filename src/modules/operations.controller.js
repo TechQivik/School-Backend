@@ -15,6 +15,7 @@ import { isFamily, loadFamily, ownsStudent } from '../utils/family.js';
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import User from '../models/User.js';
+import { sendToUsers } from '../utils/push.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
@@ -170,11 +171,16 @@ export const decideLeave = asyncHandler(async (req, res) => {
   }
   recipientUserIds = [...new Set(recipientUserIds.filter(Boolean).map(String))].filter((id) => id !== String(req.user._id));
   if (recipientUserIds.length) {
-    await Notification.create({
+    const notification = await Notification.create({
       schoolId: leave.schoolId, branchId: leave.branchId, title: `Leave ${status.toLowerCase()}`,
       body: `${leave.leaveType === 'OD' ? 'OD' : leave.leaveType === 'PERMISSION' ? 'Permission' : 'Leave'} request for ${leave.applicantName || 'your account'} was ${status.toLowerCase()}.`,
       audience: 'TARGETED', recipientUserIds,
       fromDate: new Date(new Date().toISOString().slice(0, 10)), source: 'LEAVE_DECISION', createdBy: req.user._id,
+    });
+    await sendToUsers(recipientUserIds, {
+      title: notification.title,
+      body: notification.body,
+      data: { url: '/school/leaves', notificationId: notification._id, source: 'LEAVE_DECISION' },
     });
   }
   res.json({ success: true, data: { leave } });

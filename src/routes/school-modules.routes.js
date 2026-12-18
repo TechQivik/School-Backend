@@ -4,6 +4,7 @@ import { normalizeTime } from '../utils/normalize.js';
 import { authenticate, authorize } from '../middleware/auth.middleware.js';
 import { branchFilter, loadTenant, requireModule } from '../middleware/tenant.middleware.js';
 import { crudRouter, readFilter } from '../utils/crud.js';
+import { validateRecord } from '../utils/validation.js';
 import * as A from '../models/academic.models.js';
 import * as O from '../models/ops.models.js';
 import * as C from '../modules/operations.controller.js';
@@ -560,7 +561,7 @@ function checkSchedule(data, { requireTimes = true } = {}) {
   }
 }
 async function setExamClasses(req, data, existing) {
-  const selected = data.classIds ?? (data.classId ? [data.classId] : existing ? (existing.classIds?.length ? existing.classIds : [existing.classId]) : []);
+  const selected = data.classId ? [data.classId] : data.classIds ?? (existing ? [existing.classId || existing.classIds?.[0]] : []);
   if (!Array.isArray(selected) || !selected.length || selected.some((id) => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose at least one valid class.');
   const ids = [...new Set(selected.map(String))];
   if (ids.length !== selected.length) throw new HttpError(400, 'Choose each class only once.');
@@ -574,14 +575,24 @@ async function setExamClasses(req, data, existing) {
   data.classId = ids[0];
   return classes[0].branchId;
 }
+async function validateExamSubjects(req, data) {
+  const classId = data.classId || data.classIds?.[0];
+  const subjectIds = [...new Set((data.schedule || []).map(row => row.subjectId).filter(Boolean).map(String))];
+  if (!subjectIds.length) return;
+  const subjects = await A.Subject.find({ _id: { $in: subjectIds }, schoolId: req.user.schoolId, classId }).select('_id').lean();
+  if (subjects.length !== subjectIds.length) throw new HttpError(400, 'Choose subjects assigned to the selected class only.');
+}
 const examBeforeCreate = async (req, data) => {
   checkSchedule(data);
   const branchId = await setExamClasses(req, data);
+  await validateExamSubjects(req, data);
   return { data, branchId };
 };
 const examBeforeUpdate = async (req, patch, existing) => {
-  checkSchedule({ ...existing, ...patch }, { requireTimes: 'schedule' in patch });
   if ('classIds' in patch || 'classId' in patch) await setExamClasses(req, patch, existing);
+  const merged = { ...existing, ...patch };
+  checkSchedule(merged, { requireTimes: 'schedule' in patch });
+  await validateExamSubjects(req, merged);
   return patch;
 };
 const examsForViewer = async (req, records) => {
@@ -593,6 +604,36 @@ const examsForViewer = async (req, records) => {
     return { ...exam, classIds, classId: classIds[0] };
   });
 };
+
+router.post('/parents/with-login', authorize(...ADMIN), requireModule('PARENTS'), gate('create', ADMIN, 'PARENTS'), asyncHandler(async (req, res) => {
+  const password = String(req.body?.password || '');
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid parent username / email.');
+  if (password.length < 10) throw new HttpError(400, 'Password must be at least 10 characters.');
+  const data = {
+    name: String(req.body?.name || '').trim(),
+    phone: String(req.body?.phone || '').trim(),
+    email,
+    occupation: req.body?.occupation,
+    guardianName: req.body?.guardianName,
+    studentIds: req.body?.studentIds,
+  };
+  await validateParentContact(req, data);
+  const branchId = await validatedParentStudents(req, data);
+  await validateRecord('parents', A.Parent, req, data, null, branchId);
+  if (await User.exists({ email })) throw new HttpError(409, 'This username / email is already registered.');
+  const user = await User.create({ name: data.name, email, password, role: 'PARENT', schoolId: req.user.schoolId, branchId });
+  let parent;
+  try {
+    parent = await A.Parent.create({ ...data, userId: user._id, schoolId: req.user.schoolId, branchId, createdBy: req.user._id });
+    await syncParentStudents(parent);
+  } catch (error) {
+    if (parent) await A.Parent.deleteOne({ _id: parent._id, schoolId: req.user.schoolId });
+    await User.deleteOne({ _id: user._id, schoolId: req.user.schoolId });
+    throw error;
+  }
+  res.status(201).json({ success: true, data: { item: parent } });
+}));
 const validateStudentParent = (data) => {
   const hasName = !!String(data.parentName || '').trim(), hasPhone = !!String(data.parentPhone || '').trim();
   if (hasName !== hasPhone) throw new HttpError(400, 'Enter both the parent name and mobile number.');
@@ -642,6 +683,24 @@ const parentBeforeCreate = async (req, data) => {
 const parentBeforeUpdate = async (req, patch, existing) => {
   if ('phone' in patch) await validateParentContact(req, patch, existing);
   if ('studentIds' in patch) await validatedParentStudents(req, patch, existing);
+  const password = patch.password;
+  delete patch.password;
+  const user = existing.userId ? await User.findOne({ _id: existing.userId, schoolId: req.user.schoolId, role: 'PARENT' }) : null;
+  if (password && !user) throw new HttpError(400, 'Create a parent login from User accounts before setting its password here.');
+  if (user) {
+    if ('email' in patch && String(patch.email).toLowerCase().trim() !== user.email) {
+      const email = String(patch.email).toLowerCase().trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid parent username / email.');
+      if (await User.exists({ email, _id: { $ne: user._id } })) throw new HttpError(409, 'This username / email is already registered.');
+      user.email = email;
+    }
+    if ('name' in patch) user.name = patch.name;
+    if (password) {
+      if (String(password).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.');
+      user.password = password;
+    }
+    if (user.isModified()) await user.save();
+  }
   return patch;
 };
 async function syncParentStudents(parent) {
@@ -777,9 +836,9 @@ router.put('/timetable/class/:classId', authorize(...ADMIN), requireModule('TIME
 router.get('/transport-routes/:id/students', authorize(...T), requireModule('TRANSPORT'), gate('view', T, 'TRANSPORT'), asyncHandler(async (req, res) => {
   const route = await O.TransportRoute.findOne({ _id: req.params.id, ...branchFilter(req) }).select('_id name').lean();
   if (!route) throw new HttpError(404, 'Transport route not found.');
-  const students = await A.Student.find({ schoolId: req.user.schoolId, branchId: route.branchId, transportRouteId: route._id, status: 'ACTIVE' }).select('name admissionNo classId parentName parentPhone').sort({ name: 1 }).lean();
+  const students = await A.Student.find({ schoolId: req.user.schoolId, transportRouteId: route._id, status: 'ACTIVE' }).select('name admissionNo classId parentName parentPhone').sort({ name: 1 }).lean();
   const classIds = [...new Set(students.map((student) => String(student.classId)))];
-  const classes = await A.ClassRoom.find({ _id: { $in: classIds } }).select('name section').lean();
+  const classes = await A.ClassRoom.find({ _id: { $in: classIds }, schoolId: req.user.schoolId }).select('name section').lean();
   const classById = new Map(classes.map((item) => [String(item._id), `${item.name}${item.section ? ` ${item.section}` : ''}`]));
   res.json({ success: true, data: { route, items: students.map((student) => ({ ...student, className: classById.get(String(student.classId)) || '' })) } });
 }));
@@ -1006,7 +1065,7 @@ const defs = [
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing) }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
-  ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'occupation', 'guardianName', 'studentIds', 'userId'), {
+  ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
     decorateItems: decorateParents,
