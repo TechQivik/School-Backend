@@ -173,10 +173,13 @@ router.delete('/teachers/:teacherId/certificates/:certificateId', authorize(...A
 // Which modules this school's plan unlocks (used by the sidebar)
 router.get('/tenant', async (req, res, next) => { try {
   const modules = [...req.tenant.modules];
-  const rows = await Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean();
+  const [rows, school] = await Promise.all([
+    Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean(),
+    School.findById(req.user.schoolId).select('name theme').lean(),
+  ]);
   const moduleLabels = Object.fromEntries(rows.map(({ key, name }) => [key, name]));
   const moduleScreens = Object.fromEntries(rows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
-  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
+  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
 } catch (e) { next(e); } });
 
 // Users & roles
@@ -457,18 +460,28 @@ async function leaveBeforeCreate(req, data) {
 }
 async function leaveReadExtra(req) {
   if (req.user.role !== 'TEACHER') return null;
-  const teacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
-  if (!teacher) return { applicantId: null };
-  const subjectClassIds = await A.Subject.distinct('classId', { schoolId: req.user.schoolId, teacherId: teacher._id });
-  const [classes, login] = await Promise.all([
-    A.ClassRoom.find({ schoolId: req.user.schoolId, $or: [{ classTeacherId: teacher._id }, { _id: { $in: subjectClassIds } }] }).distinct('_id'),
-    User.findById(req.user._id).select('classIds').lean(),
+  const [teacher, login] = await Promise.all([
+    A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean(),
+    User.findOne({ _id: req.user._id, schoolId: req.user.schoolId, role: 'TEACHER' }).select('classIds branchId').lean(),
   ]);
-  const assignedClasses = [...new Set([...classes, ...(login?.classIds || [])].map(String))];
-  return { $or: [
-    { applicantType: 'STAFF', applicantId: teacher._id },
-    { applicantType: 'STUDENT', classId: { $in: assignedClasses } },
-  ] };
+  const classes = teacher ? await A.ClassRoom.find({
+    schoolId: req.user.schoolId,
+    ...(req.user.branchId ? { branchId: req.user.branchId } : {}),
+    $or: [{ classTeacherId: teacher._id }],
+  }).distinct('_id') : [];
+  const [subjectClassIds, accountClassIds] = await Promise.all([
+    teacher ? A.Subject.distinct('classId', { schoolId: req.user.schoolId, teacherId: teacher._id }) : [],
+    login?.classIds?.length ? A.ClassRoom.find({
+      _id: { $in: login.classIds },
+      schoolId: req.user.schoolId,
+      ...(login.branchId ? { branchId: login.branchId } : {}),
+    }).distinct('_id') : [],
+  ]);
+  const assignedClasses = [...new Set([...classes, ...subjectClassIds, ...accountClassIds].filter(Boolean).map(String))];
+  const visible = [];
+  if (teacher) visible.push({ applicantType: 'STAFF', applicantId: teacher._id });
+  if (assignedClasses.length) visible.push({ applicantType: 'STUDENT', classId: { $in: assignedClasses } });
+  return visible.length ? { $or: visible } : { _id: null };
 }
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.

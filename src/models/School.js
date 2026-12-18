@@ -9,6 +9,7 @@ const schoolSchema = new mongoose.Schema({
   city: { type: String, trim: true, default: '' },
   state: { type: String, trim: true, default: '' },
   country: { type: String, trim: true, default: 'India' },
+  theme: { type: String, enum: ['BLUE', 'GREEN', 'VIOLET', 'ROSE', 'AMBER'], default: 'BLUE' },
   status: { type: String, enum: ['ACTIVE', 'PENDING', 'SUSPENDED'], default: 'PENDING', index: true },
   chatSettings: {
     enabled: { type: Boolean, default: true },

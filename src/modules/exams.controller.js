@@ -87,15 +87,17 @@ async function compute(exam, classId = classIdsOf(exam)[0]) {
     return { studentId: st._id, name: st.name, rollNo: st.rollNo || '', admissionNo: st.admissionNo, subjects, total, max, percentage: +percentage(total, max).toFixed(2), grade: entered ? gradeFor(board, total, max) : '-', result: !entered ? 'PENDING' : !complete ? 'INCOMPLETE' : passed ? 'PASS' : 'FAIL', entered };
   });
   // rank only students with all marks entered; ties share a rank
-  const ranked = rows.filter((r) => r.result === 'PASS' || r.result === 'FAIL').sort((a, b) => b.total - a.total);
+  const completeRows = rows.filter((r) => r.result === 'PASS' || r.result === 'FAIL');
+  const ranked = rows.filter((r) => r.result === 'PASS').sort((a, b) => b.total - a.total);
+  const highest = completeRows.reduce((top, row) => !top || row.total > top.total ? row : top, null);
   let prev = null, rank = 0;
   ranked.forEach((r, i) => { if (r.total !== prev) { rank = i + 1; prev = r.total; } r.rank = rank; });
   const stats = {
-    students: rows.length, complete: ranked.length,
-    passed: ranked.filter((r) => r.result === 'PASS').length,
-    passPercent: ranked.length ? Math.round((ranked.filter((r) => r.result === 'PASS').length / ranked.length) * 100) : null,
-    classAverage: ranked.length ? +(ranked.reduce((a, r) => a + r.percentage, 0) / ranked.length).toFixed(1) : null,
-    highest: ranked[0] ? { name: ranked[0].name, percentage: ranked[0].percentage } : null,
+    students: rows.length, complete: completeRows.length, rankedCount: ranked.length,
+    passed: ranked.length,
+    passPercent: completeRows.length ? Math.round((ranked.length / completeRows.length) * 100) : null,
+    classAverage: completeRows.length ? +(completeRows.reduce((a, r) => a + r.percentage, 0) / completeRows.length).toFixed(1) : null,
+    highest: highest ? { name: highest.name, percentage: highest.percentage } : null,
     subjects: schedule.map((s) => {
       const got = rows.map((r) => r.subjects.find((x) => String(x.subjectId) === String(s.subjectId))).filter((x) => x && (x.marks !== null || x.absent));
       const sat = got.filter((x) => !x.absent);
@@ -191,7 +193,7 @@ export const myResults = asyncHandler(async (req, res) => {
     const r = rows.find((x) => String(x.studentId) === String(child._id));
     const acknowledgement = acknowledgementByExam.get(String(exam._id));
     out.push({ examId: exam._id, name: exam.name, term: exam.term, startDate: exam.startDate,
-      summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.complete } : null,
+      summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.rankedCount } : null,
       acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt } : null });
   }
   res.json({ success: true, data: { child: { _id: child._id, name: child.name }, exams: out } });
@@ -249,7 +251,7 @@ export const publishExam = asyncHandler(async (req, res) => {
         schoolId: exam.schoolId,
         branchId: exam.branchId,
         title: `Results published: ${exam.name}`,
-        body: `${row.name}: ${markSummary}. Total ${row.total}/${row.max} (${row.percentage}%), ${row.result}. Report card is available.`,
+        body: `${row.name}: ${markSummary}. Total ${row.total}/${row.max} (${row.percentage}%), ${row.result}${row.rank ? `, rank ${row.rank} of ${stats.rankedCount}` : ''}. Report card is available.`,
         audience: 'TARGETED',
         recipientUserIds,
         source: 'RESULTS',
