@@ -333,6 +333,8 @@ router.get('/chat/unread', ...chatView, CHAT.chatAccess, CHAT.unread);
 router.post('/chat/threads', ...chatWrite, CHAT.openThread);
 router.get('/chat/threads/:id/messages', ...chatView, CHAT.chatAccess, CHAT.messages);
 router.post('/chat/threads/:id/messages', ...chatWrite, CHAT.send);
+router.put('/chat/threads/:id/messages/:postId/reaction', ...chatWrite, CHAT.react);
+router.get('/chat/threads/:id/files/:fileId', ...chatView, CHAT.file);
 router.post('/chat/assist', ...chatWrite, CHAT.assist);
 // Play & Learn class leaderboard (works for the offline games too, so no AI module needed)
 router.post('/games/score', authorize(...ALL), GM.saveScore);
