@@ -34,7 +34,25 @@ async function officeStaffProfile(schoolId, email, userId) {
   }
   return alternatives.length ? Teacher.findOne({ schoolId, $or: alternatives }).select('staffCategory').lean() : null;
 }
+async function linkTeacherProfile(schoolId, user, teacherId) {
+  await Teacher.updateMany({ schoolId, userId: user._id }, { $unset: { userId: 1 } });
 
+  let profile = null;
+  if (teacherId) {
+    if (!isId(teacherId)) throw new HttpError(400, 'Invalid Staff profile.');
+    profile = await Teacher.findOne({ schoolId, _id: teacherId });
+    if (!profile) throw new HttpError(404, 'Selected Staff profile was not found.');
+    if (profile.userId && String(profile.userId) !== String(user._id)) throw new HttpError(409, 'This Staff profile is already linked to another login.');
+  } else {
+    const escapedEmail = String(user.email).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    profile = await Teacher.findOne({ schoolId, email: { $regex: `^${escapedEmail}$`, $options: 'i' }, $or: [{ userId: null }, { userId: { $exists: false } }] });
+  }
+
+  if (profile) {
+    profile.userId = user._id;
+    await profile.save();
+  }
+}
 /** The Parent record behind a PARENT login; links an existing record with the same email, or creates one. */
 async function parentFor(user, { phone } = {}) {
   const schoolId = user.schoolId;
@@ -90,7 +108,7 @@ async function childrenByUser(schoolId, users) {
 // School Admin creates staff/parent/student logins inside their own school only.
 // For PARENT, `studentIds` links the login to their children; for STUDENT, `studentIds` holds the one student record.
 export const createSchoolUser = asyncHandler(async (req, res) => {
-  const { name, email, password, role, branchId, phone, studentIds } = req.body || {};
+  const { name, email, password, role, branchId, phone, studentIds, teacherId } = req.body || {};
   if (!['TEACHER', 'PARENT', 'STUDENT'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT or STUDENT.');
   if (!name || !email || !password || String(password).length < 10) throw new HttpError(400, 'name, email and a 10+ char password are required.');
   if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
@@ -105,7 +123,7 @@ export const createSchoolUser = asyncHandler(async (req, res) => {
     await User.deleteOne({ _id: u._id }); // don't leave a half-created login behind
     throw err;
   }
-  if (role === 'TEACHER') await Teacher.updateOne({ schoolId: u.schoolId, email: u.email, userId: { $in: [null, undefined] } }, { $set: { userId: u._id } });
+  if (role === 'TEACHER') await linkTeacherProfile(u.schoolId, u, teacherId).catch(async (err) => { await User.deleteOne({ _id: u._id }); throw err; });
   res.status(201).json({ success: true, data: { user: { id: u._id, name: u.name, email: u.email, role: u.role }, children } });
 });
 
@@ -155,7 +173,7 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
   if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
   const u = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }).select('+password');
   if (!u) throw new HttpError(404, 'User not found.');
-  const { name, email, isActive, branchId, newPassword, classIds } = req.body || {};
+  const { name, email, isActive, branchId, newPassword, classIds, teacherId } = req.body || {};
   if (name !== undefined) { if (!String(name).trim()) throw new HttpError(400, 'Name cannot be empty.'); u.name = String(name).trim(); }
   if (email !== undefined && String(email).toLowerCase().trim() !== u.email) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Invalid email.');
@@ -172,6 +190,7 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
   }
   if (newPassword) { if (String(newPassword).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.'); u.password = newPassword; }
   await u.save();
+  if (u.role === 'TEACHER') await linkTeacherProfile(u.schoolId, u, teacherId);
   res.json({ success: true, data: { user: { _id: u._id, id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, branchId: u.branchId, classIds: u.classIds } } });
 });
 

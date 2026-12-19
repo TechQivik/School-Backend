@@ -12,9 +12,9 @@ const sameEmail = (email) => ({ $regex: `^\\s*${esc(String(email).trim())}\\s*$`
 export async function teacherProfile(req) {
   if (req._teacherProfile !== undefined) return req._teacherProfile;
   const schoolId = req.user.schoolId;
-  let t = await Teacher.findOne({ schoolId, userId: req.user._id }).select('_id name branchId email staffCategory').lean();
+  let t = await Teacher.findOne({ schoolId, userId: req.user._id }).select('_id name branchId email staffId staffCategory').lean();
   if (!t && req.user.email) {
-    t = await Teacher.findOne({ schoolId, email: sameEmail(req.user.email), userId: { $in: [null, undefined] } }).select('_id name branchId email staffCategory').lean();
+    t = await Teacher.findOne({ schoolId, email: sameEmail(req.user.email), userId: { $in: [null, undefined] } }).select('_id name branchId email staffId staffCategory').lean();
     if (t) await Teacher.updateOne({ _id: t._id, schoolId }, { $set: { userId: req.user._id } });
   }
   return (req._teacherProfile = t || null);

@@ -35,6 +35,8 @@ const idsAnyForm = (ids) => [...ids, ...ids.map(String)];
 export function familyFilter(path, family, role, userId) {
   const { studentIds = [], classIds = [] } = family || {};
   switch (path) {
+    case 'students':
+      return { _id: { $in: studentIds } };
     case 'homework':
     case 'daily-activities':
     case 'timetable':

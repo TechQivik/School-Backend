@@ -23,9 +23,9 @@ export async function readFilter(req, path) {
 //   afterCreate   async (req, doc) — side effects after a record is saved (e.g. send a notification)
 //   beforeUpdate  async (req, data, existing) => data — validate / recalculate before a PATCH is saved
 //   readExtra     async (req) => mongo filter | null — extra read restriction (e.g. notification dates)
-export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, afterUpdate, afterDelete, readExtra }) {
+export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, deleteRoles = ['SCHOOL_ADMIN'], fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, afterUpdate, afterDelete, readExtra }) {
   const r = Router();
-  registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles });
+  registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles, deleteRoles });
   r.use(requireModule(moduleKey));
   const pick = (b) => Object.fromEntries(Object.entries(b || {}).filter(([k]) => fields.includes(k) && k !== 'branchId').map(([k, v]) => [k, normalizeText(k, v)]));
 
@@ -82,7 +82,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     if (afterUpdate) await afterUpdate(req, doc, existing);
     res.json({ success: true, data: { item: doc } });
   }));
-  r.delete('/:id', gate('delete', ['SCHOOL_ADMIN'], moduleKey), asyncHandler(async (req, res) => {
+  r.delete('/:id', gate('delete', deleteRoles, moduleKey), asyncHandler(async (req, res) => {
     const doc = await Model.findOneAndDelete({ _id: req.params.id, ...branchFilter(req) });
     if (!doc) throw new HttpError(404, 'Not found.');
     if (afterDelete) await afterDelete(req, doc);

@@ -12,8 +12,11 @@ function issueToken(user) {
     expiresIn: process.env.JWT_EXPIRES_IN || '1d',
   });
 }
-function publicUser(user) {
-  return { id: user._id, name: user.name, email: user.email, role: user.role, schoolId: user.schoolId, branchId: user.branchId };
+async function publicUser(user) {
+  const base = { id: user._id, name: user.name, email: user.email, role: user.role, schoolId: user.schoolId, branchId: user.branchId };
+  if (!user.schoolId) return base;
+  const school = await School.findById(user.schoolId).select('name theme branding logoUrl').lean();
+  return { ...base, schoolName: school?.name || '', schoolTheme: school?.theme || 'BLUE', schoolBranding: school?.branding || {}, schoolLogoUrl: school?.logoUrl || '' };
 }
 
 // School-side accounts may only sign in while their school is ACTIVE and has a live subscription.
@@ -43,11 +46,11 @@ async function loginByRole(req, res, role) {
   // Mobile app (header X-Client: mobile) gets the token in the body and sends it back as
   // "Authorization: Bearer <token>". The web app keeps using the HttpOnly cookie only.
   const isMobile = req.get('x-client') === 'mobile';
-  res.json({ success: true, data: { user: publicUser(user), ...(isMobile ? { token } : {}) } });
+  res.json({ success: true, data: { user: await publicUser(user), ...(isMobile ? { token } : {}) } });
 }
 export const superAdminLogin = asyncHandler((req, res) => loginByRole(req, res, 'SUPER_ADMIN'));
 export const schoolAdminLogin = asyncHandler((req, res) => loginByRole(req, res, ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']));
-export const me = asyncHandler(async (req, res) => { await assertSchoolAccess(req.user); res.json({ success: true, data: { user: publicUser(req.user) } }); });
+export const me = asyncHandler(async (req, res) => { await assertSchoolAccess(req.user); res.json({ success: true, data: { user: await publicUser(req.user) } }); });
 export const logout = asyncHandler(async (_req, res) => {
   clearSessionCookie(res);
   res.json({ success: true, message: 'Signed out successfully.' });

@@ -31,6 +31,7 @@ import * as RCD from '../modules/reportcard.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
+import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
 import Module from '../models/Module.js';
 import School from '../models/School.js';
 import Branch from '../models/Branch.js';
@@ -176,11 +177,11 @@ router.get('/tenant', async (req, res, next) => { try {
   const modules = [...req.tenant.modules];
   const [rows, school] = await Promise.all([
     Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean(),
-    School.findById(req.user.schoolId).select('name theme branding').lean(),
+    School.findById(req.user.schoolId).select('name theme branding logoUrl').lean(),
   ]);
   const moduleLabels = Object.fromEntries(rows.map(({ key, name }) => [key, name]));
   const moduleScreens = Object.fromEntries(rows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
-  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', branding: school?.branding || {}, endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
+  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', branding: school?.branding || {}, logoUrl: school?.logoUrl || '', endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
 } catch (e) { next(e); } });
 
 // Users & roles
@@ -232,9 +233,9 @@ router.put('/roles/:role/permissions', authorize(...ADMIN), RL.saveRolePermissio
 router.post('/roles/:role/reset', authorize(...ADMIN), RL.resetRolePermissions);
 router.put('/users/:id/children', authorize(...ADMIN), U.setUserChildren);
 router.get('/my-teacher-profile', authorize('TEACHER'), requireModule('LEAVE'), asyncHandler(async (req, res) => {
-  const profile = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id name staffId').lean();
+  const profile = await teacherProfile(req);
   if (!profile) throw new HttpError(404, 'Your teacher profile is not linked to this login.');
-  res.json({ success: true, data: { profile } });
+  res.json({ success: true, data: { profile: { _id: profile._id, name: profile.name, staffId: profile.staffCategory === 'OFFICE_STAFF' ? undefined : profile.staffId } } });
 }));
 // Parent / student: the children linked to this login (used by the app's "My children" card)
 router.get('/my-children', authorize('PARENT', 'STUDENT'), U.myChildren);
@@ -423,7 +424,7 @@ async function leaveBeforeCreate(req, data) {
   if (data.leaveType === 'PERMISSION' && data.applicantType !== 'STAFF') throw new HttpError(400, 'Permission requests are available to staff only.');
   if (req.user.role === 'TEACHER' && data.applicantType !== 'STAFF') throw new HttpError(403, 'Teachers can request leave only for themselves.');
   if (req.user.role === 'TEACHER') {
-    const ownTeacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
+    const ownTeacher = await teacherProfile(req);
     if (!ownTeacher) throw new HttpError(404, 'Your teacher profile is not linked to this login.');
     data.applicantId = ownTeacher._id;
   }
@@ -462,7 +463,7 @@ async function leaveBeforeCreate(req, data) {
 async function leaveReadExtra(req) {
   if (req.user.role !== 'TEACHER') return null;
   const [teacher, login] = await Promise.all([
-    A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean(),
+    teacherProfile(req),
     User.findOne({ _id: req.user._id, schoolId: req.user.schoolId, role: 'TEACHER' }).select('classIds branchId').lean(),
   ]);
   const classes = teacher ? await A.ClassRoom.find({
@@ -1073,11 +1074,24 @@ const addTransportFeeSummaries = async (req, routes) => {
   }]));
   return routes.map(route => ({ ...route, feeSummary: byRoute.get(String(route._id)) || { billed: 0, collected: 0, balance: 0, fullyPaid: 0, partial: 0, unpaid: 0 } }));
 };
+const studentReadExtra = async (req) => {
+  if (req.user.role === 'TEACHER') {
+    const classIds = await teacherClassIds(req);
+    if (classIds === null) return null;
+    return { classId: { $in: classIds } };
+  }
+  if (req.user.role === 'PARENT' || req.user.role === 'STUDENT') {
+    const family = await loadFamily(req);
+    return { _id: { $in: family?.studentIds || [] } };
+  }
+  return null;
+};
+
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
   ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
-  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing) }],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing), readExtra: studentReadExtra }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),

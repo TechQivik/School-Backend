@@ -182,7 +182,19 @@ async function decorate(threads, req) {
 
 // GET /school/chat/threads
 export const threads = asyncHandler(async (req, res) => {
-  const list = await ChatThread.find({ schoolId: req.user.schoolId, ...mine(req) }).sort({ lastAt: -1, updatedAt: -1 }).limit(300).lean();
+  let list = await ChatThread.find({ schoolId: req.user.schoolId, ...mine(req) }).sort({ lastAt: -1, updatedAt: -1 }).limit(300).lean();
+  if (req.user.role === 'PARENT') {
+    const family = await loadFamily(req);
+    const allowed = new Set((family?.studentIds || []).map(String));
+    list = list.filter((thread) => allowed.has(String(thread.studentId)));
+  } else if (req.user.role === 'TEACHER') {
+    const classIds = await teacherClassIds(req);
+    if (classIds !== null) {
+      const studentIds = await Student.find({ schoolId: req.user.schoolId, status: 'ACTIVE', classId: { $in: classIds } }).distinct('_id');
+      const allowed = new Set(studentIds.map(String));
+      list = list.filter((thread) => allowed.has(String(thread.studentId)));
+    }
+  }
   if (req.user.role === 'SCHOOL_ADMIN') list.sort((a, b) => Number(isOfficeMember(req, b)) - Number(isOfficeMember(req, a)));
   let items = await decorate(list, req);
   if (req.user.role === 'PARENT') {
@@ -197,7 +209,19 @@ export const unread = asyncHandler(async (req, res) => {
   if (!['PARENT', 'TEACHER', 'SCHOOL_ADMIN'].includes(req.user.role)) return res.json({ success: true, data: { count: 0 } });
   const key = req.user.role === 'PARENT' ? 'unreadParent' : 'unreadTeacher';
   const who = req.user.role === 'PARENT' ? { parentUserId: req.user._id } : { teacherUserId: req.user._id };
-  let list = await ChatThread.find({ schoolId: req.user.schoolId, ...who, [key]: { $gt: 0 } }).select(`${key} teacherUserId`).lean();
+  let list = await ChatThread.find({ schoolId: req.user.schoolId, ...who, [key]: { $gt: 0 } }).select(`${key} teacherUserId studentId`).lean();
+  if (req.user.role === 'PARENT') {
+    const family = await loadFamily(req);
+    const allowed = new Set((family?.studentIds || []).map(String));
+    list = list.filter((thread) => allowed.has(String(thread.studentId)));
+  } else if (req.user.role === 'TEACHER') {
+    const classIds = await teacherClassIds(req);
+    if (classIds !== null) {
+      const studentIds = await Student.find({ schoolId: req.user.schoolId, status: 'ACTIVE', classId: { $in: classIds } }).distinct('_id');
+      const allowed = new Set(studentIds.map(String));
+      list = list.filter((thread) => allowed.has(String(thread.studentId)));
+    }
+  }
   if (req.user.role === 'PARENT') {
     const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
     if (!config.parentSchoolEnabled || !config.parentTeacherEnabled) {
@@ -238,6 +262,13 @@ async function loadThread(req) {
   if (!isId(req.params.id)) throw new HttpError(404, 'Chat not found.');
   const t = await ChatThread.findOne({ _id: req.params.id, schoolId: req.user.schoolId, ...mine(req) }).lean();
   if (!t) throw new HttpError(404, 'Chat not found.');
+  if (req.user.role === 'PARENT') {
+    const family = await loadFamily(req);
+    if (!(family?.studentIds || []).some((id) => String(id) === String(t.studentId))) throw new HttpError(403, 'This chat is not for your child.');
+  } else if (req.user.role === 'TEACHER') {
+    const allowed = await teacherContacts(req, t.studentId);
+    if (!allowed.some((contact) => String(contact.parentUserId) === String(t.parentUserId))) throw new HttpError(403, 'This chat is not for a student in your classes.');
+  }
   const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
   if (req.user.role === 'PARENT') {
     const officeUser = await User.exists({ _id: t.teacherUserId, schoolId: req.user.schoolId, role: 'SCHOOL_ADMIN' });
