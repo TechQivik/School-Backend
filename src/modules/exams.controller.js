@@ -166,10 +166,16 @@ export const examResults = asyncHandler(async (req, res) => {
       const acknowledgements = await ReportCardAcknowledgement.find({
         schoolId: req.user.schoolId, examId: exam._id, parentUserId: req.user._id,
         studentId: { $in: list.map((row) => row.studentId) },
-      }).select('studentId parentName acknowledgedAt').lean();
+      }).select('studentId parentName acknowledgedAt signatureType signatureName signatureImage signedAt').lean();
       const acknowledgementByStudent = new Map(acknowledgements.map((item) => [String(item.studentId), item]));
       list = list.map((row) => ({ ...row, parentAcknowledgement: acknowledgementByStudent.get(String(row.studentId)) || null }));
     }
+  } else {
+    // Staff: which parents have signed (no signature images in the list).
+    const acks = await ReportCardAcknowledgement.find({ schoolId: req.user.schoolId, examId: exam._id }).select('studentId parentName acknowledgedAt signatureType signedAt').lean();
+    const byStudent = new Map();
+    for (const a of acks) if (!byStudent.has(String(a.studentId))) byStudent.set(String(a.studentId), { parentName: a.parentName, signedAt: a.signedAt || a.acknowledgedAt, signatureType: a.signatureType || null });
+    list = rows.map((row) => ({ ...row, parentSigned: byStudent.get(String(row.studentId)) || null }));
   }
   res.json({ success: true, data: {
     exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, startDate: exam.startDate, endDate: exam.endDate, classId, classes: await examClasses(exam, req), className: className(cls) },
@@ -185,7 +191,7 @@ export const myResults = asyncHandler(async (req, res) => {
   const child = (req.query.childId ? fam.students.find((s) => String(s._id) === String(req.query.childId)) : fam.students[0]);
   if (!child) return res.json({ success: true, data: { child: null, exams: [] } });
   const exams = await Exam.find({ schoolId: req.user.schoolId, $or: [{ classId: child.classId }, { classIds: child.classId }], published: true }).sort({ startDate: -1, createdAt: -1 }).limit(20).lean();
-  const acknowledgements = await ReportCardAcknowledgement.find({ schoolId: req.user.schoolId, studentId: child._id, parentUserId: req.user._id, examId: { $in: exams.map((exam) => exam._id) } }).select('examId parentName acknowledgedAt').lean();
+  const acknowledgements = await ReportCardAcknowledgement.find({ schoolId: req.user.schoolId, studentId: child._id, parentUserId: req.user._id, examId: { $in: exams.map((exam) => exam._id) } }).select('examId parentName acknowledgedAt signatureType signatureName signatureImage signedAt').lean();
   const acknowledgementByExam = new Map(acknowledgements.map((item) => [String(item.examId), item]));
   const out = [];
   for (const exam of exams) {
@@ -194,10 +200,32 @@ export const myResults = asyncHandler(async (req, res) => {
     const acknowledgement = acknowledgementByExam.get(String(exam._id));
     out.push({ examId: exam._id, name: exam.name, term: exam.term, startDate: exam.startDate,
       summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.rankedCount } : null,
-      acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt } : null });
+      acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt, signatureType: acknowledgement.signatureType || null, signatureName: acknowledgement.signatureName || '', signatureImage: acknowledgement.signatureImage || '', signedAt: acknowledgement.signedAt || acknowledgement.acknowledgedAt } : null });
   }
   res.json({ success: true, data: { child: { _id: child._id, name: child.name }, exams: out } });
 });
+
+const SIGNATURE_IMAGE_LIMIT = 150 * 1024;
+/** Validates the parent's signature from the request body. Old apps that send nothing still acknowledge (no signature). */
+function readSignature(body = {}) {
+  const type = body.signatureType;
+  if (type === undefined || type === null || type === '') return null;
+  if (body.confirmed !== true) throw new HttpError(400, 'Please tick the box to confirm you have seen the report card.');
+  if (type === 'TYPED') {
+    const name = String(body.signatureName || '').replace(/\s+/g, ' ').trim();
+    if (name.length < 3 || name.length > 60) throw new HttpError(400, 'Type your full name (3–60 letters) to sign.');
+    return { signatureType: 'TYPED', signatureName: name, signatureImage: '' };
+  }
+  if (type === 'DRAWN' || type === 'IMAGE') {
+    const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(body.signatureImage || ''));
+    if (!m) throw new HttpError(400, 'The signature must be a JPEG image.');
+    const bytes = Buffer.from(m[1], 'base64');
+    if (bytes.length < 200 || bytes.length > SIGNATURE_IMAGE_LIMIT) throw new HttpError(400, 'The signature image must be smaller than 150 KB.');
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new HttpError(400, 'The signature must be a JPEG image.');
+    return { signatureType: type, signatureName: String(body.signatureName || '').trim().slice(0, 60), signatureImage: String(body.signatureImage) };
+  }
+  throw new HttpError(400, 'Choose how to sign: type your name, draw, or upload your signature.');
+}
 
 export const acknowledgeReportCard = asyncHandler(async (req, res) => {
   if (req.user.role !== 'PARENT') throw new HttpError(403, 'Only a parent can acknowledge a report card.');
@@ -206,12 +234,16 @@ export const acknowledgeReportCard = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
   if (!exam.published) throw new HttpError(409, 'Report cards are available after results are published.');
   const student = family.students.find((item) => String(item._id) === String(req.params.studentId));
+  const signature = readSignature(req.body);
   const acknowledgement = await ReportCardAcknowledgement.findOneAndUpdate(
     { schoolId: req.user.schoolId, examId: exam._id, studentId: student._id, parentUserId: req.user._id },
-    { $setOnInsert: { branchId: student.branchId, createdBy: req.user._id, parentName: family.parent?.name || 'Parent', acknowledgedAt: new Date() } },
+    {
+      $setOnInsert: { branchId: student.branchId, createdBy: req.user._id, parentName: family.parent?.name || req.user.name || 'Parent', acknowledgedAt: new Date() },
+      ...(signature ? { $set: { ...signature, signedAt: new Date() } } : {}),
+    },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   ).lean();
-  res.json({ success: true, message: 'Report card acknowledged.', data: { acknowledgement } });
+  res.json({ success: true, message: signature ? 'Report card signed. Thank you!' : 'Report card acknowledged.', data: { acknowledgement } });
 });
 
 // POST /school/exams/:id/unpublish   (admin) – reopen marks for correction
@@ -228,18 +260,18 @@ export const publishExam = asyncHandler(async (req, res) => {
   for (const classId of classIdsOf(exam)) {
     const result = await compute(exam, classId);
     const { cls, stats } = result;
-    classResults.push({ classId, rows: result.rows });
+    classResults.push({ classId, rows: result.rows, rankedCount: stats.rankedCount });
     const notEntered = stats.subjects.filter((s) => s.entered < stats.students).map((s) => `${className(cls)}: ${s.subject}`);
     missing.push(...notEntered);
   }
   if (missing.length && req.body?.force !== true) throw new HttpError(409, `Marks are missing in: ${missing.join(', ')}. Enter them first, or publish anyway.`);
   const doc = await Exam.findOneAndUpdate({ _id: exam._id }, { published: true }, { new: true });
-  const rows = classResults.flatMap(({ classId, rows: results }) => results.map((row) => ({ classId, row }))).filter(({ row }) => row.entered > 0);
+  const rows = classResults.flatMap(({ classId, rows: results, rankedCount }) => results.map((row) => ({ classId, row, rankedCount }))).filter(({ row }) => row.entered > 0);
   const students = await Student.find({ schoolId: exam.schoolId, _id: { $in: rows.map(({ row }) => row.studentId) } }).select('parentIds userId').lean();
   const studentById = new Map(students.map((student) => [String(student._id), student]));
   const parents = await Parent.find({ schoolId: exam.schoolId, _id: { $in: students.flatMap((student) => student.parentIds || []) } }).select('userId').lean();
   const parentUserById = new Map(parents.map((parent) => [String(parent._id), parent.userId]));
-  for (const { classId, row } of rows) {
+  for (const { classId, row, rankedCount } of rows) {
     const student = studentById.get(String(row.studentId));
     const parentUserIds = (student?.parentIds || []).map(parentId => parentUserById.get(String(parentId))).filter(Boolean);
     const recipientUserIds = [...new Set([...parentUserIds, student?.userId].filter(Boolean).map(String))];
@@ -251,7 +283,7 @@ export const publishExam = asyncHandler(async (req, res) => {
         schoolId: exam.schoolId,
         branchId: exam.branchId,
         title: `Results published: ${exam.name}`,
-        body: `${row.name}: ${markSummary}. Total ${row.total}/${row.max} (${row.percentage}%), ${row.result}${row.rank ? `, rank ${row.rank} of ${stats.rankedCount}` : ''}. Report card is available.`,
+        body: `${row.name}: ${markSummary}. Total ${row.total}/${row.max} (${row.percentage}%), ${row.result}${row.rank ? `, rank ${row.rank} of ${rankedCount}` : ''}. Report card is available.`,
         audience: 'TARGETED',
         recipientUserIds,
         source: 'RESULTS',
@@ -295,8 +327,8 @@ export const reportCard = asyncHandler(async (req, res) => {
   const cards = [];
   for (const r of pick) {
     const acknowledgement = isFamily(req)
-      ? await ReportCardAcknowledgement.findOne({ schoolId: req.user.schoolId, examId: exam._id, studentId: r.studentId, parentUserId: req.user._id }).select('parentName acknowledgedAt').lean()
-      : null;
+      ? await ReportCardAcknowledgement.findOne({ schoolId: req.user.schoolId, examId: exam._id, studentId: r.studentId, parentUserId: req.user._id }).select('parentName acknowledgedAt signatureType signatureName signatureImage signedAt').lean()
+      : await ReportCardAcknowledgement.findOne({ schoolId: req.user.schoolId, examId: exam._id, studentId: r.studentId }).sort({ signedAt: -1, acknowledgedAt: -1 }).select('parentName acknowledgedAt signatureType signatureName signatureImage signedAt').lean();
     cards.push({ ...r, attendance: await attendanceFor(r, scopedExam), remark: remarks.get(String(r.studentId)) || '', parentAcknowledgement: acknowledgement });
   }
   const buf = buildReportCardPdf({ school, exam, cls, board, year: year?.name, cards, outOf: stats.complete, scale: gradeScale(board), design });
