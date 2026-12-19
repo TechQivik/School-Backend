@@ -61,12 +61,19 @@ async function loadExam(req, id) {
 
 /** Everything needed to show results: class, subjects, students and computed rows (ranked). */
 async function compute(exam, classId = classIdsOf(exam)[0]) {
-  const [cls, subjects, students, marks] = await Promise.all([
+  const [cls, subjects, marks] = await Promise.all([
     ClassRoom.findOne({ _id: classId, schoolId: exam.schoolId }).lean(),
     Subject.find({ schoolId: exam.schoolId, _id: { $in: (exam.schedule || []).map((s) => s.subjectId) } }).select('name').lean(),
-    Student.find({ schoolId: exam.schoolId, classId, status: 'ACTIVE' }).select('name rollNo admissionNo').lean(),
     Mark.find({ examId: exam._id }).lean(),
   ]);
+  const markedStudentIds = [...new Set(marks.map(mark => String(mark.studentId)))];
+  const students = await Student.find({
+    schoolId: exam.schoolId,
+    $or: [
+      { classId, status: 'ACTIVE' },
+      ...(markedStudentIds.length ? [{ _id: { $in: markedStudentIds } }] : []),
+    ],
+  }).select('name rollNo admissionNo').lean();
   const subjName = new Map(subjects.map((s) => [String(s._id), s.name]));
   const schedule = (exam.schedule || []).map((s) => ({ subjectId: s.subjectId, subject: subjName.get(String(s.subjectId)) || 'Subject', date: s.date, startTime: s.startTime, endTime: s.endTime, maxMarks: s.maxMarks || 0, passMarks: passMarkOf(s) }));
   const slot = new Map(schedule.map((s) => [String(s.subjectId), s]));
@@ -150,7 +157,15 @@ export const enterMarks = asyncHandler(async (req, res) => {
     if (!assigned) throw new HttpError(403, 'This subject is not assigned to you.');
   }
   const max = slot.maxMarks || 0;
-  const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId, _id: { $in: entries.map((e) => e.studentId).filter(isId) } }).select('_id').lean()).map((s) => String(s._id)));
+  const candidateIds = entries.map((entry) => entry.studentId).filter(isId);
+  const [classStudents, previouslyMarked] = await Promise.all([
+    Student.find({ schoolId: exam.schoolId, classId, _id: { $in: candidateIds } }).select('_id').lean(),
+    Mark.find({ examId: exam._id, studentId: { $in: candidateIds } }).select('studentId').lean(),
+  ]);
+  const inClass = new Set([
+    ...classStudents.map(student => String(student._id)),
+    ...previouslyMarked.map(mark => String(mark.studentId)),
+  ]);
   const clean = [];
   for (const e of entries) {
     if (!inClass.has(String(e.studentId))) throw new HttpError(400, 'One of the students is not in this class.');

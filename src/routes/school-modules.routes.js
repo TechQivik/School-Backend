@@ -1126,6 +1126,79 @@ const parentReadExtra = async (req) => {
   return { _id: { $in: parents.map((parent) => parent._id) } };
 };
 
+router.post('/students/promote', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), asyncHandler(async (req, res) => {
+  const { sourceClassId, destinationClassId, studentIds } = req.body || {};
+  if (!mongoose.isValidObjectId(sourceClassId) || !mongoose.isValidObjectId(destinationClassId)
+    || new mongoose.Types.ObjectId(sourceClassId).equals(new mongoose.Types.ObjectId(destinationClassId))) {
+    throw new HttpError(400, 'Choose a valid source class and a different destination class.');
+  }
+  if (!Array.isArray(studentIds) || !studentIds.length || studentIds.length > 1000
+    || studentIds.some(id => !mongoose.isValidObjectId(id))
+    || new Set(studentIds.map(String)).size !== studentIds.length) {
+    throw new HttpError(400, 'Select between 1 and 1000 unique students to promote.');
+  }
+  const [source, destination] = await Promise.all([
+    A.ClassRoom.findOne({ _id: sourceClassId, schoolId: req.user.schoolId }).lean(),
+    A.ClassRoom.findOne({ _id: destinationClassId, schoolId: req.user.schoolId }).lean(),
+  ]);
+  if (!source || !destination) throw new HttpError(404, 'The selected class was not found in this school.');
+  if (String(source.branchId) !== String(destination.branchId) || source.board !== destination.board) {
+    throw new HttpError(400, 'Students can only be promoted to a class on the same branch and board.');
+  }
+  if (String(source.academicYearId) === String(destination.academicYearId)) {
+    throw new HttpError(400, 'Choose a destination class from a later academic year.');
+  }
+  const [sourceYear, destinationYear] = await Promise.all([
+    A.AcademicYear.findOne({ _id: source.academicYearId, schoolId: req.user.schoolId }).select('startDate name').lean(),
+    A.AcademicYear.findOne({ _id: destination.academicYearId, schoolId: req.user.schoolId }).select('startDate name').lean(),
+  ]);
+  if (!sourceYear || !destinationYear || new Date(destinationYear.startDate) <= new Date(sourceYear.startDate)) {
+    throw new HttpError(400, 'The destination academic year must start after the source academic year.');
+  }
+  const eligible = await A.Student.countDocuments({
+    _id: { $in: studentIds }, schoolId: req.user.schoolId, branchId: source.branchId,
+    classId: source._id, status: 'ACTIVE',
+  });
+  if (eligible !== studentIds.length) {
+    throw new HttpError(409, 'One or more selected students are no longer active in the source class. Refresh the list and try again.');
+  }
+  const result = await A.Student.updateMany({
+    _id: { $in: studentIds }, schoolId: req.user.schoolId, branchId: source.branchId,
+    classId: source._id, status: 'ACTIVE',
+  }, { $set: { classId: destination._id }, $unset: { rollNo: 1 } });
+  if (result.modifiedCount !== studentIds.length) {
+    throw new HttpError(409, 'Some students could not be promoted because their records changed. Refresh the class list and check the students.');
+  }
+  res.json({ success: true, message: `${result.modifiedCount} student(s) promoted to ${destination.name}${destination.section ? ` ${destination.section}` : ''} for ${destinationYear.name}.`, data: { promoted: result.modifiedCount } });
+}));
+
+router.post('/students/mark-leaving', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), asyncHandler(async (req, res) => {
+  const { sourceClassId, studentIds } = req.body || {};
+  if (!mongoose.isValidObjectId(sourceClassId)) throw new HttpError(400, 'Choose a valid source class.');
+  if (!Array.isArray(studentIds) || !studentIds.length || studentIds.length > 1000
+    || studentIds.some(id => !mongoose.isValidObjectId(id))
+    || new Set(studentIds.map(String)).size !== studentIds.length) {
+    throw new HttpError(400, 'Select between 1 and 1000 unique students to mark as leaving.');
+  }
+  const source = await A.ClassRoom.findOne({ _id: sourceClassId, schoolId: req.user.schoolId }).select('_id branchId').lean();
+  if (!source) throw new HttpError(404, 'The selected source class was not found in this school.');
+  const eligible = await A.Student.countDocuments({
+    _id: { $in: studentIds }, schoolId: req.user.schoolId, branchId: source.branchId,
+    classId: source._id, status: 'ACTIVE',
+  });
+  if (eligible !== studentIds.length) {
+    throw new HttpError(409, 'One or more selected students are no longer active in the source class. Refresh the list and try again.');
+  }
+  const result = await A.Student.updateMany({
+    _id: { $in: studentIds }, schoolId: req.user.schoolId, branchId: source.branchId,
+    classId: source._id, status: 'ACTIVE',
+  }, { $set: { status: 'TC_ISSUED' } });
+  if (result.modifiedCount !== studentIds.length) {
+    throw new HttpError(409, 'Some student records changed before they could be marked as leaving. Refresh the class list and check the students.');
+  }
+  res.json({ success: true, message: `${result.modifiedCount} student(s) marked as TC issued and excluded from active student lists.`, data: { markedLeaving: result.modifiedCount } });
+}));
+
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
   ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra }],

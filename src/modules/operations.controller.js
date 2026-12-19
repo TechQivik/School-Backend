@@ -78,7 +78,15 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
     v[st]++; v.total++; if (ss.fn) v.FORENOON_PRESENT++; if (ss.an) v.AFTERNOON_PRESENT++;
   }
   for (const v of Object.values(byPerson)) v.percentage = +(((v.FORENOON_PRESENT + v.AFTERNOON_PRESENT) / (2 * v.total)) * 100).toFixed(1);
-  res.json({ success: true, data: { summary: byPerson, takenBy } });
+  const personIds = Object.keys(byPerson);
+  const people = type === 'STUDENT'
+    ? (await Student.find({ schoolId: req.user.schoolId, _id: { $in: personIds } }).select('name admissionNo').sort({ name: 1 }).lean())
+      .map(student => ({ personId: student._id, name: student.name, idNo: student.admissionNo }))
+    : type === 'STAFF'
+      ? (await Teacher.find({ schoolId: req.user.schoolId, _id: { $in: personIds } }).select('name staffId').sort({ name: 1 }).lean())
+        .map(teacher => ({ personId: teacher._id, name: teacher.name, idNo: teacher.staffId }))
+      : [];
+  res.json({ success: true, data: { summary: byPerson, takenBy, people } });
 });
 
 export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
@@ -90,10 +98,17 @@ export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
   if (end.getTime() - start.getTime() > 366 * 864e5) throw new HttpError(400, 'Attendance PDF date ranges cannot exceed one year.');
   const cls = await ClassRoom.findOne({ _id: classId, ...branchFilter(req) }).select('name section branchId').lean();
   if (!cls) throw new HttpError(404, 'Class not found.');
-  const [students, sheets] = await Promise.all([
-    Student.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('name admissionNo').lean(),
-    Attendance.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, type: 'STUDENT', date: { $gte: start, $lte: end } }).select('date records').lean(),
-  ]);
+  const sheets = await Attendance.find({
+    schoolId: req.user.schoolId, branchId: cls.branchId, classId, type: 'STUDENT', date: { $gte: start, $lte: end },
+  }).select('date records').lean();
+  const recordedStudentIds = [...new Set(sheets.flatMap(sheet => (sheet.records || []).map(record => String(record.personId))))];
+  const students = await Student.find({
+    schoolId: req.user.schoolId,
+    $or: [
+      { branchId: cls.branchId, classId, status: 'ACTIVE' },
+      ...(recordedStudentIds.length ? [{ _id: { $in: recordedStudentIds }, branchId: cls.branchId }] : []),
+    ],
+  }).sort({ name: 1 }).select('name admissionNo').lean();
   const totals = new Map();
   for (const sheet of sheets) for (const record of sheet.records || []) {
     const sessions = sessionsOf(record), status = statusOf(sessions), id = String(record.personId);
