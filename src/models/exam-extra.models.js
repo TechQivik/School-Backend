@@ -9,6 +9,11 @@ export const ReportCardAcknowledgement = tenantModel('ReportCardAcknowledgement'
   examId: oid('Exam', { required: true }), studentId: oid('Student', { required: true }),
   parentUserId: oid('User', { required: true }), parentName: { type: String, required: true },
   acknowledgedAt: { type: Date, default: Date.now },
+  // Parent's signature: a typed name (TYPED), or a drawn / uploaded signature saved as a small JPEG (DRAWN / IMAGE).
+  signatureType: { type: String, enum: ['TYPED', 'DRAWN', 'IMAGE'] },
+  signatureName: { type: String, trim: true, maxlength: 60 },
+  signatureImage: String,
+  signedAt: Date,
 }, [[{ examId: 1, studentId: 1, parentUserId: 1 }, { unique: true }]]);
 
 // Chapter text taken from an uploaded textbook PDF (the file itself is not stored – only its text).
