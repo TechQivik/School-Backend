@@ -460,6 +460,30 @@ async function leaveBeforeCreate(req, data) {
   }
   return { data, branchId };
 }
+async function leaveAfterCreate(req, leave) {
+  if (leave.applicantType !== 'STAFF') return;
+  const admins = await User.find({
+    schoolId: leave.schoolId,
+    role: 'SCHOOL_ADMIN',
+    isActive: { $ne: false },
+  }).select('_id').lean();
+  const recipientUserIds = admins.map(admin => admin._id);
+  if (!recipientUserIds.length) return;
+  const dates = leave.fromDate && leave.toDate
+    ? `${new Date(leave.fromDate).toLocaleDateString('en-IN')} – ${new Date(leave.toDate).toLocaleDateString('en-IN')}`
+    : 'Dates not specified';
+  await O.Notification.create({
+    schoolId: leave.schoolId,
+    branchId: leave.branchId,
+    title: `Staff leave request: ${leave.applicantName}`,
+    body: `${leave.applicantName} submitted a leave request (${dates}).${leave.reason ? ` ${leave.reason}` : ''}`,
+    audience: 'TARGETED',
+    recipientUserIds,
+    fromDate: todayStart(),
+    source: 'LEAVE_REQUEST',
+    createdBy: req.user._id,
+  });
+}
 async function leaveReadExtra(req) {
   if (req.user.role !== 'TEACHER') return null;
   const [teacher, login] = await Promise.all([
