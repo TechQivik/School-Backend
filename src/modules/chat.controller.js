@@ -1,7 +1,7 @@
 // Parent ↔ teacher chat about one child. Parents can message their child's class teacher and subject teachers;
 // teachers can message parents of students in their classes. Every message sends a push notification.
 // AI helpers: English grammar check before sending, and translation between English and Indian languages.
-import { ChatPost, ChatThread } from '../models/engage.models.js';
+import { ChatFile, ChatPost, ChatThread } from '../models/engage.models.js';
 import { ClassRoom, Parent, Student, Subject, Teacher } from '../models/academic.models.js';
 import User from '../models/User.js';
 import School from '../models/School.js';
@@ -293,6 +293,11 @@ export const messages = asyncHandler(async (req, res) => {
     const cursor = await ChatPost.findOne({ _id: req.query.afterId, schoolId: req.user.schoolId, threadId: t._id }).select('_id createdAt').lean();
     if (!cursor) throw new HttpError(400, 'Invalid message cursor.');
     q.$or = [{ createdAt: { $gt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $gt: cursor._id } }];
+  } else if (req.query.since) {
+    // polling: new messages AND messages that changed (reactions) since the last check
+    const since = new Date(req.query.since);
+    if (isNaN(since.getTime())) throw new HttpError(400, 'Invalid time.');
+    q.updatedAt = { $gt: since };
   } else if (req.query.after) q.createdAt = { $gt: new Date(req.query.after) };
   else if (req.query.before) q.createdAt = { $lt: new Date(req.query.before) };
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
@@ -302,23 +307,101 @@ export const messages = asyncHandler(async (req, res) => {
   // the other side's unread count tells this side which of its own messages are still unread
   const otherUnread = req.user.role === 'PARENT' ? t.unreadTeacher || 0 : t.unreadParent || 0;
   const thread = (await decorate([t], req))[0];
-  res.json({ success: true, data: { thread: { ...thread, unread: 0 }, otherUnread, items: rows.map((m) => ({ _id: m._id, text: m.text, senderUserId: m.senderUserId, senderRole: m.senderRole, mine: String(m.senderUserId) === String(req.user._id), createdAt: m.createdAt })) } });
+  res.json({ success: true, data: { thread: { ...thread, unread: 0 }, otherUnread, now: new Date(), items: rows.map((m) => postOut(m, req)) } });
 });
 
-// POST /school/chat/threads/:id/messages { text }
+export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const FILE_TYPES = { 'image/jpeg': 'photo', 'image/png': 'photo', 'image/webp': 'photo', 'application/pdf': 'PDF' };
+const MAX_FILE = 3 * 1024 * 1024; // 3 MB
+const THUMB_MAX = 40 * 1024;
+
+function postOut(m, req) {
+  const me = String(req.user._id);
+  const counts = {};
+  for (const r of m.reactions || []) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
+  return {
+    _id: m._id, text: m.text || '', senderUserId: m.senderUserId, senderRole: m.senderRole, mine: String(m.senderUserId) === me, createdAt: m.createdAt,
+    replyTo: m.replyTo?.postId ? { postId: m.replyTo.postId, text: m.replyTo.text || '', mine: String(m.replyTo.senderUserId) === me, hasAttachment: !!m.replyTo.hasAttachment } : null,
+    reactions: Object.entries(counts).map(([emoji, count]) => ({ emoji, count, mine: (m.reactions || []).some((r) => r.emoji === emoji && String(r.userId) === me) })),
+    attachment: m.attachment?.fileId ? { fileId: m.attachment.fileId, name: m.attachment.name, mimeType: m.attachment.mimeType, size: m.attachment.size, thumb: m.attachment.thumb || '' } : null,
+  };
+}
+
+/** { name, mimeType, data: base64 or data URL, thumb?: small JPEG data URL } → checked file, or null. */
+function readAttachment(a) {
+  if (!a) return null;
+  const mimeType = String(a.mimeType || '');
+  if (!FILE_TYPES[mimeType]) throw new HttpError(400, 'You can send photos (JPG, PNG) and PDF files.');
+  const raw = String(a.data || '').replace(/^data:[^;]+;base64,/, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new HttpError(400, 'The file could not be read.');
+  const bytes = Buffer.from(raw, 'base64');
+  if (!bytes.length) throw new HttpError(400, 'The file is empty.');
+  if (bytes.length > MAX_FILE) throw new HttpError(400, 'The file is too large (max 3 MB).');
+  const magic = bytes.subarray(0, 5).toString('latin1');
+  const ok = mimeType === 'application/pdf' ? magic === '%PDF-' : mimeType === 'image/png' ? bytes[0] === 0x89 && magic.slice(1, 4) === 'PNG' : mimeType === 'image/jpeg' ? bytes[0] === 0xff && bytes[1] === 0xd8 : magic.startsWith('RIFF');
+  if (!ok) throw new HttpError(400, 'The file does not match its type.');
+  const thumb = FILE_TYPES[mimeType] === 'photo' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(String(a.thumb || '')) && String(a.thumb).length <= THUMB_MAX * 1.37 ? String(a.thumb) : '';
+  const name = String(a.name || (FILE_TYPES[mimeType] === 'PDF' ? 'document.pdf' : 'photo.jpg')).replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 120);
+  return { name, mimeType, size: bytes.length, data: raw, thumb };
+}
+
+// POST /school/chat/threads/:id/messages { text?, replyToId?, attachment?: { name, mimeType, data, thumb? } }
 export const send = asyncHandler(async (req, res) => {
   const t = await loadThread(req);
   if (req.user.role === 'SCHOOL_ADMIN' && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can send messages in this chat.');
   const text = String(req.body?.text ?? '').replace(/\r/g, '').trim().slice(0, MAX_TEXT);
-  if (!text) throw new HttpError(400, 'Type a message.');
-  const m = await ChatPost.create({ schoolId: req.user.schoolId, branchId: t.branchId, createdBy: req.user._id, threadId: t._id, senderUserId: req.user._id, senderRole: req.user.role, text });
+  const file = readAttachment(req.body?.attachment);
+  if (!text && !file) throw new HttpError(400, 'Type a message.');
+  let replyTo;
+  if (req.body?.replyToId) {
+    if (!isId(req.body.replyToId)) throw new HttpError(400, 'The message you are replying to was not found.');
+    const orig = await ChatPost.findOne({ _id: req.body.replyToId, schoolId: req.user.schoolId, threadId: t._id }).select('text senderUserId attachment').lean();
+    if (!orig) throw new HttpError(400, 'The message you are replying to was not found.');
+    replyTo = { postId: orig._id, text: (orig.text || orig.attachment?.name || '').slice(0, 160), senderUserId: orig.senderUserId, hasAttachment: !!orig.attachment?.fileId };
+  }
+  const base = { schoolId: req.user.schoolId, branchId: t.branchId, createdBy: req.user._id, threadId: t._id };
+  const stored = file ? await ChatFile.create({ ...base, name: file.name, mimeType: file.mimeType, size: file.size, data: file.data }) : null;
+  const m = await ChatPost.create({ ...base, senderUserId: req.user._id, senderRole: req.user.role, text, ...(replyTo ? { replyTo } : {}),
+    ...(stored ? { attachment: { fileId: stored._id, name: file.name, mimeType: file.mimeType, size: file.size, thumb: file.thumb } } : {}) });
   const other = req.user.role === 'PARENT' ? t.teacherUserId : t.parentUserId;
-  await ChatThread.updateOne({ _id: t._id }, { $set: { lastText: text.slice(0, 200), lastAt: m.createdAt, lastSenderId: req.user._id }, $inc: { [teacherSide(req) ? 'unreadParent' : 'unreadTeacher']: 1 } });
+  const preview = text || (file ? `${FILE_TYPES[file.mimeType] === 'PDF' ? '📄' : '📷'} ${FILE_TYPES[file.mimeType] === 'PDF' ? file.name : 'Photo'}` : '');
+  await ChatThread.updateOne({ _id: t._id }, { $set: { lastText: preview.slice(0, 200), lastAt: m.createdAt, lastSenderId: req.user._id }, $inc: { [teacherSide(req) ? 'unreadParent' : 'unreadTeacher']: 1 } });
   const student = await Student.findOne({ _id: t.studentId, schoolId: req.user.schoolId }).select('name').lean();
   const title = req.user.role === 'PARENT' ? `${req.user.name || 'Parent'} (${firstName(student?.name)}'s parent)` : req.user.role === 'SCHOOL_ADMIN' ? `School office · about ${firstName(student?.name)}` : `${req.user.name || 'Teacher'} · about ${firstName(student?.name)}`;
-  const push = await sendToUsers([other], { title, body: text.length > 140 ? text.slice(0, 137) + '…' : text, data: { source: 'CHAT', url: `/chat/${t._id}`, threadId: t._id } })
+  const push = await sendToUsers([other], { title, body: preview.length > 140 ? preview.slice(0, 137) + '…' : preview, data: { source: 'CHAT', url: `/chat/${t._id}`, threadId: t._id } })
     .catch((e) => ({ error: e.message }));
-  res.status(201).json({ success: true, data: { message: { _id: m._id, text: m.text, senderUserId: m.senderUserId, senderRole: m.senderRole, mine: true, createdAt: m.createdAt }, push: { sent: push?.sent || 0 } } });
+  res.status(201).json({ success: true, data: { message: postOut(typeof m.toObject === 'function' ? m.toObject() : m, req), push: { sent: push?.sent || 0 } } });
+});
+
+// PUT /school/chat/threads/:id/messages/:postId/reaction { emoji }  – same emoji again removes it
+export const react = asyncHandler(async (req, res) => {
+  const t = await loadThread(req);
+  if (req.user.role === 'SCHOOL_ADMIN' && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can react in this chat.');
+  if (!isId(req.params.postId)) throw new HttpError(404, 'Message not found.');
+  const emoji = String(req.body?.emoji || '');
+  if (emoji && !REACTIONS.includes(emoji)) throw new HttpError(400, 'Choose one of the reactions.');
+  const m = await ChatPost.findOne({ _id: req.params.postId, schoolId: req.user.schoolId, threadId: t._id }).lean();
+  if (!m) throw new HttpError(404, 'Message not found.');
+  const me = String(req.user._id);
+  const mineBefore = (m.reactions || []).find((r) => String(r.userId) === me);
+  const others = (m.reactions || []).filter((r) => String(r.userId) !== me);
+  const reactions = !emoji || mineBefore?.emoji === emoji ? others : [...others, { userId: req.user._id, emoji }];
+  const updated = await ChatPost.findOneAndUpdate({ _id: m._id, schoolId: req.user.schoolId }, { $set: { reactions } }, { new: true }).lean();
+  res.json({ success: true, data: { message: postOut(updated, req) } });
+});
+
+// GET /school/chat/threads/:id/files/:fileId  – the photo / PDF (members of the chat only)
+export const file = asyncHandler(async (req, res) => {
+  const t = await loadThread(req);
+  if (!isId(req.params.fileId)) throw new HttpError(404, 'File not found.');
+  const f = await ChatFile.findOne({ _id: req.params.fileId, schoolId: req.user.schoolId, threadId: t._id }).lean();
+  if (!f) throw new HttpError(404, 'File not found.');
+  const bytes = Buffer.from(f.data, 'base64');
+  res.setHeader('Content-Type', f.mimeType);
+  res.setHeader('Content-Length', String(bytes.length));
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('Content-Disposition', `${f.mimeType === 'application/pdf' ? 'attachment' : 'inline'}; filename="${encodeURIComponent(f.name)}"`);
+  res.end(bytes);
 });
 
 const GRAMMAR_SCHEMA = {
