@@ -34,6 +34,7 @@ const jsonSmall = express.json({ limit: '1mb' }), jsonLarge = express.json({ lim
 app.use((req, res, next) => {
   if (req.path.endsWith('/school/question-bank/chapters')) return jsonLarge(req, res, next);
   if (/\/school\/teachers\/(?:with-certificates|[^/]+\/certificates)$/.test(req.path)) return jsonCertificates(req, res, next);
+  if (/\/school\/chat\/threads\/[^/]+\/messages$/.test(req.path)) return jsonCertificates(req, res, next); // photo / PDF in chat
   return jsonSmall(req, res, next);
 });
 app.use(cookieParser());
