@@ -1074,6 +1074,12 @@ const addTransportFeeSummaries = async (req, routes) => {
   }]));
   return routes.map(route => ({ ...route, feeSummary: byRoute.get(String(route._id)) || { billed: 0, collected: 0, balance: 0, fullyPaid: 0, partial: 0, unpaid: 0 } }));
 };
+const classReadExtra = async (req) => {
+  if (req.user.role !== 'TEACHER') return null;
+  const classIds = await teacherClassIds(req);
+  return classIds === null ? null : { _id: { $in: classIds } };
+};
+
 const studentReadExtra = async (req) => {
   if (req.user.role === 'TEACHER') {
     const classIds = await teacherClassIds(req);
@@ -1087,21 +1093,30 @@ const studentReadExtra = async (req) => {
   return null;
 };
 
+const parentReadExtra = async (req) => {
+  if (req.user.role !== 'TEACHER') return null;
+  const classIds = await teacherClassIds(req);
+  if (classIds === null) return null;
+  const students = await A.Student.find({ schoolId: req.user.schoolId, status: 'ACTIVE', classId: { $in: classIds } }).select('_id').lean();
+  const parents = await A.Parent.find({ schoolId: req.user.schoolId, studentIds: { $in: students.map((student) => student._id) } }).select('_id').lean();
+  return { _id: { $in: parents.map((parent) => parent._id) } };
+};
+
 const defs = [
   ['academic-years', A.AcademicYear, 'ACADEMIC_YEAR', f('name', 'startDate', 'endDate', 'isCurrent')],
-  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate }],
+  ['classes', A.ClassRoom, 'STUDENTS', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing), readExtra: studentReadExtra }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
-    decorateItems: decorateParents,
+    decorateItems: decorateParents, readExtra: parentReadExtra,
   }],
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, readExtra: leaveReadExtra }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, afterCreate: leaveAfterCreate, readExtra: leaveReadExtra }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'classIds', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate, decorateItems: examsForViewer }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'classIds', 'academicYearId', 'components'), { beforeCreate: feeStructureBeforeCreate, beforeUpdate: feeStructureBeforeUpdate }],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {

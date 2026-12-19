@@ -13,6 +13,7 @@ import { branchFilter } from '../middleware/tenant.middleware.js';
 import { gradeFor, percentage, gradeScale } from '../utils/grading.js';
 import { isFamily, loadFamily, ownsStudent } from '../utils/family.js';
 import { buildReportCardPdf } from '../utils/reportCardPdf.js';
+import { teacherProfile } from '../utils/teacherScope.js';
 
 const quiet = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
 const isId = (v) => mongoose.isValidObjectId(v);
@@ -114,12 +115,21 @@ export const marksSheet = asyncHandler(async (req, res) => {
   const exam = await loadExam(req, req.params.id);
   const classId = await classIdFor(req, exam);
   const { cls, schedule, rows, stats } = await compute(exam, classId);
-  const subjectId = req.query.subjectId || schedule[0]?.subjectId;
-  const slot = schedule.find((s) => String(s.subjectId) === String(subjectId));
+  let visibleSchedule = schedule;
+  if (req.user.role === 'TEACHER') {
+    const profile = await teacherProfile(req);
+    if (!profile) throw new HttpError(404, 'Your teacher profile is not linked to this login.');
+    const assigned = await Subject.find({ schoolId: req.user.schoolId, classId, teacherId: profile._id }).select('_id').lean();
+    const assignedIds = new Set(assigned.map((subject) => String(subject._id)));
+    visibleSchedule = schedule.filter((slot) => assignedIds.has(String(slot.subjectId)));
+  }
+  if (!visibleSchedule.length) throw new HttpError(403, 'No subjects in this exam are assigned to you.');
+  const subjectId = req.query.subjectId || visibleSchedule[0]?.subjectId;
+  const slot = visibleSchedule.find((s) => String(s.subjectId) === String(subjectId));
   const students = slot ? rows.map((r) => { const s = r.subjects.find((x) => String(x.subjectId) === String(slot.subjectId)); return { studentId: r.studentId, name: r.name, rollNo: r.rollNo, marks: s.marks, absent: s.absent, saved: s.marks !== null || s.absent }; }) : [];
   res.json({ success: true, data: {
     exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, classId, className: className(cls), classes: await examClasses(exam, req), board: cls?.board },
-    schedule: stats.subjects.map((s) => ({ ...s, ...schedule.find((x) => String(x.subjectId) === String(s.subjectId)) })),
+    schedule: stats.subjects.filter((s) => visibleSchedule.some((x) => String(x.subjectId) === String(s.subjectId))).map((s) => ({ ...s, ...visibleSchedule.find((x) => String(x.subjectId) === String(s.subjectId)) })),
     subject: slot || null, students,
   } });
 });
@@ -134,6 +144,11 @@ export const enterMarks = asyncHandler(async (req, res) => {
   if (exam.published) throw new HttpError(409, 'Results are published, so marks are locked. Ask the school admin to unpublish to correct marks.');
   const slot = (exam.schedule || []).find((s) => String(s.subjectId) === String(subjectId));
   if (!slot) throw new HttpError(400, 'This subject is not part of the exam.');
+  if (req.user.role === 'TEACHER') {
+    const profile = await teacherProfile(req);
+    const assigned = profile && await Subject.exists({ _id: slot.subjectId, schoolId: req.user.schoolId, classId, teacherId: profile._id });
+    if (!assigned) throw new HttpError(403, 'This subject is not assigned to you.');
+  }
   const max = slot.maxMarks || 0;
   const inClass = new Set((await Student.find({ schoolId: exam.schoolId, classId, _id: { $in: entries.map((e) => e.studentId).filter(isId) } }).select('_id').lean()).map((s) => String(s._id)));
   const clean = [];

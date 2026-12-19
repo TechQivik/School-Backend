@@ -16,6 +16,7 @@ import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import User from '../models/User.js';
 import { sendToUsers } from '../utils/push.js';
+import { teacherClassIds } from '../utils/teacherScope.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
 const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
@@ -26,6 +27,10 @@ export const markAttendance = asyncHandler(async (req, res) => {
   if (!['STUDENT', 'STAFF'].includes(type) || !date || !Array.isArray(records) || !records.length) throw new HttpError(400, 'type, date and records are required.');
   const branchId = scopeBranch(req); if (!branchId) throw new HttpError(400, 'branchId is required.');
   if (type === 'STUDENT' && !classId) throw new HttpError(400, 'classId is required for student attendance.');
+  if (type === 'STUDENT' && req.user.role === 'TEACHER') {
+    const classIds = await teacherClassIds(req);
+    if (classIds !== null && !classIds.some((id) => String(id) === String(classId))) throw new HttpError(403, 'This class is not assigned to you.');
+  }
   const doc = await Attendance.findOneAndUpdate(
     { schoolId: req.user.schoolId, branchId, type, date: day(date), classId: classId || null },
     { $set: { records: records.map(normalizeRecord), createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true });
@@ -42,6 +47,10 @@ export const attendanceSheet = asyncHandler(async (req, res) => {
     if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'classId is required for student attendance.');
     const cls = await ClassRoom.findOne({ _id: classId, ...branchFilter(req) }).select('branchId').lean();
     if (!cls) throw new HttpError(404, 'Class not found.');
+    if (req.user.role === 'TEACHER') {
+      const classIds = await teacherClassIds(req);
+      if (classIds !== null && !classIds.some((id) => String(id) === String(classId))) throw new HttpError(403, 'This class is not assigned to you.');
+    }
     branchId = cls.branchId;
     people = (await Student.find({ schoolId, branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('name admissionNo').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.admissionNo }));
   } else {
@@ -57,7 +66,11 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
   const { from, to, type = 'STUDENT' } = req.query;
   const match = { ...branchFilter(req), type, date: { $gte: day(from || '1970-01-01'), $lte: day(to || Date.now()) } };
   if (req.query.classId) { if (!mongoose.isValidObjectId(req.query.classId)) throw new HttpError(400, 'Invalid classId.'); match.classId = new mongoose.Types.ObjectId(req.query.classId); }
-  const docs = await Attendance.find(match).select('records').lean();
+  const docs = await Attendance.find(match).select('records createdBy date').lean();
+  const takerIds = [...new Set(docs.map((d) => d.createdBy).filter(Boolean).map(String))];
+  const takers = await User.find({ _id: { $in: takerIds }, schoolId: req.user.schoolId }).select('name role').lean();
+  const takerById = new Map(takers.map((user) => [String(user._id), user.name]));
+  const takenBy = takerIds.map((id) => ({ userId: id, name: takerById.get(id) || 'Teacher' }));
   const byPerson = {};   // per person: whole days present / absent / partial, sessions present, and % of all sessions (2 per day)
   for (const d of docs) for (const rec of d.records || []) {
     const ss = sessionsOf(rec), st = statusOf(ss), k = String(rec.personId);
@@ -65,7 +78,7 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
     v[st]++; v.total++; if (ss.fn) v.FORENOON_PRESENT++; if (ss.an) v.AFTERNOON_PRESENT++;
   }
   for (const v of Object.values(byPerson)) v.percentage = +(((v.FORENOON_PRESENT + v.AFTERNOON_PRESENT) / (2 * v.total)) * 100).toFixed(1);
-  res.json({ success: true, data: { summary: byPerson } });
+  res.json({ success: true, data: { summary: byPerson, takenBy } });
 });
 
 export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
