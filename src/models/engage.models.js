@@ -63,5 +63,20 @@ export const ChatPost = tenantModel('ChatPost', {
   threadId: oid('ChatThread', { required: true }),
   senderUserId: oid('User', { required: true }),
   senderRole: String,
-  text: { type: String, required: true },
-}, [[{ threadId: 1, createdAt: -1 }]]);
+  text: { type: String, default: '' }, // may be empty when a photo / PDF is sent
+  // reply to an earlier message (a short copy is kept so the quote still shows if that message changes)
+  replyTo: { postId: oid('ChatPost'), text: String, senderUserId: oid('User'), hasAttachment: Boolean },
+  // one emoji per person
+  reactions: { type: [{ userId: oid('User'), emoji: String, _id: false }], default: [] },
+  // photo or PDF: the file itself is in ChatFile; a small preview (photos) is kept here for the chat screen
+  attachment: { fileId: oid('ChatFile'), name: String, mimeType: String, size: Number, thumb: String },
+}, [[{ threadId: 1, createdAt: -1 }], [{ threadId: 1, updatedAt: -1 }]]);
+
+/** Files sent in chat (photos, PDFs), stored apart so message lists stay small. */
+export const ChatFile = tenantModel('ChatFile', {
+  threadId: oid('ChatThread', { required: true }),
+  name: { type: String, required: true },
+  mimeType: { type: String, required: true },
+  size: Number,
+  data: { type: String, required: true }, // base64
+}, [[{ threadId: 1 }]]);
