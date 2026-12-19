@@ -122,8 +122,21 @@ export function buildReportCardPdf({ school, exam, cls, year, cards, outOf, scal
       const w = (W - 2 * M) / sigs.length, x = M + i * w;
       pdf.line(x + 14, sy, x + w - 14, sy, [148, 163, 184]);
       if (s.toLowerCase().includes('parent') && c.parentAcknowledgement) {
-        pdf.text(x + w / 2, sy - 7, 'Acknowledged digitally', { size: 8, bold: true, color: [21, 128, 61], align: 'center' });
-        pdf.text(x + w / 2, sy + 13, `${c.parentAcknowledgement.parentName} · ${dd(c.parentAcknowledgement.acknowledgedAt)}`, { size: 8, color: [71, 85, 105], align: 'center' });
+        const a = c.parentAcknowledgement;
+        let drawn = false;
+        if ((a.signatureType === 'DRAWN' || a.signatureType === 'IMAGE') && a.signatureImage) {
+          // signature image, kept inside the box above the line (3:1)
+          const m = /^data:image\/jpeg;base64,(.+)$/.exec(a.signatureImage);
+          const buf = m ? Buffer.from(m[1], 'base64') : null;
+          const bw = Math.min(w - 36, 120), bh = bw / 3;
+          drawn = !!buf && pdf.image(x + (w - bw) / 2, sy - bh - 3, bw, bh, buf);
+        }
+        if (!drawn && a.signatureType === 'TYPED' && a.signatureName) {
+          pdf.text(x + w / 2, sy - 8, fit(a.signatureName, w - 28, 13), { size: 13, bold: true, color: [30, 58, 138], align: 'center' });
+          drawn = true;
+        }
+        if (!drawn) pdf.text(x + w / 2, sy - 7, 'Acknowledged digitally', { size: 8, bold: true, color: [21, 128, 61], align: 'center' });
+        pdf.text(x + w / 2, sy + 13, fit(`${a.parentName} · ${dd(a.signedAt || a.acknowledgedAt)}`, w - 14, 8), { size: 8, color: [71, 85, 105], align: 'center' });
       } else {
         pdf.text(x + w / 2, sy + 13, s, { size: 9, color: [71, 85, 105], align: 'center' });
       }
