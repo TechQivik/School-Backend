@@ -20,6 +20,7 @@ export const Leave = tenantModel('Leave', {
   leaveType: { type: String, enum: ['LEAVE', 'OD', 'PERMISSION'], default: 'LEAVE' },
   applicantName: String, classId: oid('ClassRoom'), academicYearId: oid('AcademicYear'), // filled by the server from the chosen student / staff
   fromDate: { type: Date, required: true }, toDate: { type: Date, required: true }, reason: String,
+  fromTime: String, toTime: String, durationHours: { type: Number, min: 0 },
   status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' }, decidedBy: oid('User'),
 });
 

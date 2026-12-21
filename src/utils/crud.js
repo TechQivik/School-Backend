@@ -23,7 +23,7 @@ export async function readFilter(req, path) {
 //   afterCreate   async (req, doc) — side effects after a record is saved (e.g. send a notification)
 //   beforeUpdate  async (req, data, existing) => data — validate / recalculate before a PATCH is saved
 //   readExtra     async (req) => mongo filter | null — extra read restriction (e.g. notification dates)
-export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, deleteRoles = ['SCHOOL_ADMIN'], fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, afterUpdate, afterDelete, readExtra }) {
+export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, deleteRoles = ['SCHOOL_ADMIN'], fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, afterUpdate, beforeDelete, afterDelete, readExtra }) {
   const r = Router();
   registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles, deleteRoles });
   r.use(requireModule(moduleKey));
@@ -83,6 +83,9 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     res.json({ success: true, data: { item: doc } });
   }));
   r.delete('/:id', gate('delete', deleteRoles, moduleKey), asyncHandler(async (req, res) => {
+    const existing = await Model.findOne({ _id: req.params.id, ...branchFilter(req) });
+    if (!existing) throw new HttpError(404, 'Not found.');
+    if (beforeDelete) await beforeDelete(req, existing);
     const doc = await Model.findOneAndDelete({ _id: req.params.id, ...branchFilter(req) });
     if (!doc) throw new HttpError(404, 'Not found.');
     if (afterDelete) await afterDelete(req, doc);

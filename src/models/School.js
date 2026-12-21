@@ -25,6 +25,9 @@ const schoolSchema = new mongoose.Schema({
     parentTeacherEnabled: { type: Boolean, default: true },
     parentSchoolEnabled: { type: Boolean, default: true },
   },
+  leaveSettings: {
+    duplicateBlockTypes: { type: [String], enum: ['LEAVE', 'OD', 'PERMISSION'], default: ['LEAVE', 'OD', 'PERMISSION'] },
+  },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 export default mongoose.model('School', schoolSchema);

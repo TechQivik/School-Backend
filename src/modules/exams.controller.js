@@ -116,6 +116,48 @@ async function compute(exam, classId = classIdsOf(exam)[0]) {
   return { cls, board, schedule, rows, stats };
 }
 
+export async function promotionEligibility(req, examId, sourceClassId, rules) {
+  if (!isId(sourceClassId)) throw new HttpError(400, 'Choose a valid source class.');
+  if (typeof rules?.allowMissingMarks !== 'boolean') throw new HttpError(400, 'Choose whether missing marks are allowed.');
+  const minimumPercentage = Number(rules?.minimumPercentage);
+  if (!Number.isFinite(minimumPercentage) || minimumPercentage < 0 || minimumPercentage > 100) {
+    throw new HttpError(400, 'Minimum overall percentage must be between 0 and 100.');
+  }
+  const exam = await loadExam(req, examId);
+  if (!exam.published) throw new HttpError(409, 'Publish the exam results before using them for student promotion.');
+  if (!classIdsOf(exam).some(id => String(id) === String(sourceClassId))) {
+    throw new HttpError(400, 'Choose an exam that includes the source class.');
+  }
+  const [{ schedule, rows }, activeStudents] = await Promise.all([
+    compute(exam, sourceClassId),
+    Student.find({ schoolId: req.user.schoolId, classId: sourceClassId, status: 'ACTIVE' }).select('_id').lean(),
+  ]);
+  if (!schedule.length) throw new HttpError(400, 'The selected exam has no scheduled subjects, so promotion eligibility cannot be calculated.');
+  const activeIds = new Set(activeStudents.map(student => String(student._id)));
+  return {
+    exam: { _id: exam._id, name: exam.name },
+    rules: { allowMissingMarks: rules.allowMissingMarks, minimumPercentage },
+    subjects: schedule.map(({ subjectId, subject, passMarks, maxMarks }) => ({ subjectId, subject, passMarks, maxMarks })),
+    students: rows.filter(row => activeIds.has(String(row.studentId))).map(row => {
+      const missing = row.subjects.filter(subject => subject.marks === null && !subject.absent);
+      const failed = row.subjects.filter(subject => subject.absent || (subject.marks !== null && !subject.pass));
+      const reasons = [];
+      if (missing.length && !rules.allowMissingMarks) reasons.push(`Missing marks: ${missing.map(subject => subject.subject).join(', ')}`);
+      if (failed.length) reasons.push(`Below subject minimum: ${failed.map(subject => subject.subject).join(', ')}`);
+      if (row.percentage < minimumPercentage) reasons.push(`Overall ${row.percentage.toFixed(2)}% is below ${minimumPercentage}%`);
+      return {
+        studentId: row.studentId,
+        name: row.name,
+        rollNo: row.rollNo,
+        admissionNo: row.admissionNo,
+        percentage: row.percentage,
+        eligible: reasons.length === 0,
+        reasons,
+      };
+    }),
+  };
+}
+
 // GET /school/exams/:id/marks-sheet?subjectId=   (staff) – students of the class with their saved marks for one subject
 export const marksSheet = asyncHandler(async (req, res) => {
   if (isFamily(req)) throw new HttpError(403, 'Only teachers and the school admin can enter marks.');

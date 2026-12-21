@@ -434,10 +434,10 @@ async function leaveBeforeCreate(req, data) {
   if (data.fromDate && data.toDate && new Date(data.toDate) < new Date(data.fromDate)) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
   const schoolId = req.user.schoolId;
   let branchId;
-  if (req.user.role === 'PARENT') {
+  if (req.user.role === 'PARENT' || req.user.role === 'STUDENT') {
     const family = await loadFamily(req);
     if (data.applicantType !== 'STUDENT' || !ownsStudent(family, data.applicantId)) {
-      throw new HttpError(403, 'You can only apply for leave for your own child.');
+      throw new HttpError(403, req.user.role === 'STUDENT' ? 'You can only apply for leave for yourself.' : 'You can only apply for leave for your own child.');
     }
     branchId = family.students.find((st) => String(st._id) === String(data.applicantId)).branchId;
   }
@@ -460,7 +460,98 @@ async function leaveBeforeCreate(req, data) {
     Object.assign(data, { applicantName: t.name, academicYearId: year?._id });
     branchId = t.branchId;
   }
+  await normalizeAndCheckLeave(req, data);
   return { data, branchId };
+}
+
+function normalizedLeaveDate(value, label) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) throw new HttpError(400, `Choose a valid ${label} date.`);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+}
+async function normalizeAndCheckLeave(req, data, existing = null) {
+  if (!['LEAVE', 'OD', 'PERMISSION'].includes(data.leaveType)) throw new HttpError(400, 'Choose Leave, OD, or Permission.');
+  if (data.leaveType === 'PERMISSION' && data.applicantType !== 'STAFF') throw new HttpError(400, 'Permission requests are available to staff only.');
+  const fromDate = normalizedLeaveDate(data.fromDate, 'From');
+  const toDate = normalizedLeaveDate(data.toDate, 'To');
+  if (toDate < fromDate) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
+  data.fromDate = fromDate;
+  data.toDate = toDate;
+  if (data.leaveType === 'PERMISSION') {
+    if (fromDate.getTime() !== toDate.getTime()) throw new HttpError(400, 'Permission requests must be for one day.');
+    const fromTime = normalizeTime(data.fromTime);
+    const toTime = normalizeTime(data.toTime);
+    if (fromTime === null || toTime === null || !fromTime || !toTime) throw new HttpError(400, 'Choose valid start and end times for the permission request.');
+    const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+    const duration = minutes(toTime) - minutes(fromTime);
+    if (duration <= 0) throw new HttpError(400, 'Permission end time must be after the start time.');
+    data.fromTime = fromTime;
+    data.toTime = toTime;
+    data.durationHours = Number((duration / 60).toFixed(2));
+  } else {
+    data.fromTime = '';
+    data.toTime = '';
+    data.durationHours = null;
+  }
+  if (!mongoose.isValidObjectId(data.applicantId)) return;
+  const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
+  const blockTypes = school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD', 'PERMISSION'];
+  if (!blockTypes.includes(data.leaveType)) return;
+  const duplicate = await O.Leave.findOne({
+    schoolId: req.user.schoolId,
+    applicantId: data.applicantId,
+    leaveType: data.leaveType,
+    status: { $in: ['PENDING', 'APPROVED'] },
+    fromDate: { $lte: toDate },
+    toDate: { $gte: fromDate },
+    ...(existing ? { _id: { $ne: existing._id } } : {}),
+  }).select('_id').lean();
+  if (duplicate) throw new HttpError(409, `A ${data.leaveType.toLowerCase()} request already exists for this person on an overlapping date.`);
+}
+
+async function leaveBeforeUpdate(req, patch, existing) {
+  if (!['PENDING'].includes(existing.status) && req.user.role !== 'SCHOOL_ADMIN') throw new HttpError(409, 'Only pending leave requests can be edited.');
+  if (req.user.role === 'TEACHER') {
+    const teacher = await teacherProfile(req);
+    if (!teacher || existing.applicantType !== 'STAFF' || String(existing.applicantId) !== String(teacher._id)) {
+      throw new HttpError(403, 'You can edit only your own leave request.');
+    }
+  } else if (req.user.role === 'PARENT' || req.user.role === 'STUDENT') {
+    const family = await loadFamily(req);
+    if (existing.applicantType !== 'STUDENT' || !ownsStudent(family, existing.applicantId)) {
+      throw new HttpError(403, req.user.role === 'STUDENT' ? 'You can edit only your own leave request.' : 'You can edit only your child’s leave request.');
+    }
+  }
+  const data = {
+    ...existing,
+    ...patch,
+    applicantType: existing.applicantType,
+    applicantId: existing.applicantId,
+    applicantName: existing.applicantName,
+    classId: existing.classId,
+    academicYearId: existing.academicYearId,
+  };
+  if (data.leaveType === 'PERMISSION' && patch.fromDate && patch.toDate === undefined) data.toDate = patch.fromDate;
+  await normalizeAndCheckLeave(req, data, existing);
+  return Object.fromEntries(Object.entries(data).filter(([key]) => ['leaveType', 'fromDate', 'toDate', 'fromTime', 'toTime', 'durationHours', 'reason'].includes(key)));
+}
+
+async function leaveBeforeDelete(req, existing) {
+  if (req.user.role === 'SCHOOL_ADMIN') return;
+  if (existing.status !== 'PENDING') throw new HttpError(409, 'Only pending leave requests can be deleted.');
+  if (req.user.role === 'TEACHER') {
+    const teacher = await teacherProfile(req);
+    if (!teacher || existing.applicantType !== 'STAFF' || String(existing.applicantId) !== String(teacher._id)) {
+      throw new HttpError(403, 'You can delete only your own leave request.');
+    }
+    return;
+  }
+  if (req.user.role === 'PARENT' || req.user.role === 'STUDENT') {
+    const family = await loadFamily(req);
+    if (existing.applicantType !== 'STUDENT' || !ownsStudent(family, existing.applicantId)) {
+      throw new HttpError(403, req.user.role === 'STUDENT' ? 'You can delete only your own leave request.' : 'You can delete only your child’s leave request.');
+    }
+  }
 }
 async function leaveAfterCreate(req, leave) {
   if (leave.applicantType !== 'STAFF') return;
@@ -511,6 +602,20 @@ async function leaveReadExtra(req) {
   if (assignedClasses.length) visible.push({ applicantType: 'STUDENT', classId: { $in: assignedClasses } });
   return visible.length ? { $or: visible } : { _id: null };
 }
+
+router.get('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('view', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
+  const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
+  res.json({ success: true, data: { duplicateBlockTypes: school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD', 'PERMISSION'] } });
+}));
+router.put('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('edit', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
+  const values = req.body?.duplicateBlockTypes;
+  const allowed = new Set(['LEAVE', 'OD', 'PERMISSION']);
+  if (!Array.isArray(values) || values.some(value => !allowed.has(value))) throw new HttpError(400, 'Choose valid leave request types for duplicate blocking.');
+  const duplicateBlockTypes = [...new Set(values)];
+  const school = await School.findByIdAndUpdate(req.user.schoolId, { $set: { 'leaveSettings.duplicateBlockTypes': duplicateBlockTypes } }, { new: true }).select('leaveSettings').lean();
+  if (!school) throw new HttpError(404, 'School not found.');
+  res.json({ success: true, data: { duplicateBlockTypes: school.leaveSettings.duplicateBlockTypes } });
+}));
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.
 async function periodBeforeCreate(req, data) {
@@ -1128,8 +1233,15 @@ const parentReadExtra = async (req) => {
   return { _id: { $in: parents.map((parent) => parent._id) } };
 };
 
-router.post('/students/promote', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), asyncHandler(async (req, res) => {
-  const { sourceClassId, destinationClassId, studentIds } = req.body || {};
+router.get('/students/promotion-eligibility', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), requireModule('EXAMS'), gate('view', ADMIN, 'EXAMS'), asyncHandler(async (req, res) => {
+  const { sourceClassId, examId, minimumPercentage = '0', allowMissingMarks = 'false' } = req.query;
+  if (!['true', 'false'].includes(allowMissingMarks)) throw new HttpError(400, 'Choose whether missing marks are allowed.');
+  const data = await EX.promotionEligibility(req, examId, sourceClassId, { minimumPercentage, allowMissingMarks: allowMissingMarks === 'true' });
+  res.json({ success: true, data });
+}));
+
+router.post('/students/promote', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), requireModule('EXAMS'), gate('view', ADMIN, 'EXAMS'), asyncHandler(async (req, res) => {
+  const { sourceClassId, destinationClassId, studentIds, examId, allowMissingMarks, minimumPercentage, overriddenStudentIds = [], overrideReason = '' } = req.body || {};
   if (!mongoose.isValidObjectId(sourceClassId) || !mongoose.isValidObjectId(destinationClassId)
     || new mongoose.Types.ObjectId(sourceClassId).equals(new mongoose.Types.ObjectId(destinationClassId))) {
     throw new HttpError(400, 'Choose a valid source class and a different destination class.');
@@ -1138,6 +1250,22 @@ router.post('/students/promote', authorize(...ADMIN), requireModule('STUDENTS'),
     || studentIds.some(id => !mongoose.isValidObjectId(id))
     || new Set(studentIds.map(String)).size !== studentIds.length) {
     throw new HttpError(400, 'Select between 1 and 1000 unique students to promote.');
+  }
+  if (!Array.isArray(overriddenStudentIds) || overriddenStudentIds.some(id => !mongoose.isValidObjectId(id))
+    || new Set(overriddenStudentIds.map(String)).size !== overriddenStudentIds.length) {
+    throw new HttpError(400, 'Invalid eligibility override list.');
+  }
+  if (overriddenStudentIds.length && !String(overrideReason).trim()) throw new HttpError(400, 'Add a reason for overriding promotion eligibility.');
+  const eligibility = await EX.promotionEligibility(req, examId, sourceClassId, { allowMissingMarks, minimumPercentage });
+  const eligibleIds = new Set(eligibility.students.filter(student => student.eligible).map(student => String(student.studentId)));
+  const ineligibleIds = new Set(eligibility.students.filter(student => !student.eligible).map(student => String(student.studentId)));
+  if (overriddenStudentIds.some(id => !ineligibleIds.has(String(id)))) throw new HttpError(400, 'Only students who fail the selected eligibility rules can be overridden.');
+  if (overriddenStudentIds.some(id => !studentIds.some(studentId => String(studentId) === String(id)))) {
+    throw new HttpError(400, 'Every eligibility override must also be selected for promotion.');
+  }
+  const allowedIds = new Set([...eligibleIds, ...overriddenStudentIds.map(String)]);
+  if (studentIds.some(id => !allowedIds.has(String(id)))) {
+    throw new HttpError(400, 'Selected students must meet the promotion rules or be explicitly overridden.');
   }
   const [source, destination] = await Promise.all([
     A.ClassRoom.findOne({ _id: sourceClassId, schoolId: req.user.schoolId }).lean(),
@@ -1171,7 +1299,7 @@ router.post('/students/promote', authorize(...ADMIN), requireModule('STUDENTS'),
   if (result.modifiedCount !== studentIds.length) {
     throw new HttpError(409, 'Some students could not be promoted because their records changed. Refresh the class list and check the students.');
   }
-  res.json({ success: true, message: `${result.modifiedCount} student(s) promoted to ${destination.name}${destination.section ? ` ${destination.section}` : ''} for ${destinationYear.name}.`, data: { promoted: result.modifiedCount } });
+  res.json({ success: true, message: `${result.modifiedCount} student(s) promoted to ${destination.name}${destination.section ? ` ${destination.section}` : ''} for ${destinationYear.name}${overriddenStudentIds.length ? `, including ${overriddenStudentIds.length} eligibility override(s)` : ''}.`, data: { promoted: result.modifiedCount, overridden: overriddenStudentIds.length } });
 }));
 
 router.post('/students/mark-leaving', authorize(...ADMIN), requireModule('STUDENTS'), gate('edit', ADMIN, 'STUDENTS'), asyncHandler(async (req, res) => {
@@ -1215,7 +1343,7 @@ const defs = [
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
-  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT'], updateRoles: ADMIN, readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, afterCreate: leaveAfterCreate, readExtra: leaveReadExtra }],
+  ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'fromTime', 'toTime', 'durationHours', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT', 'STUDENT'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['reason'], beforeCreate: leaveBeforeCreate, beforeUpdate: leaveBeforeUpdate, beforeDelete: leaveBeforeDelete, afterCreate: leaveAfterCreate, readExtra: leaveReadExtra }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'classIds', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate, decorateItems: examsForViewer }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'classIds', 'academicYearId', 'components'), { beforeCreate: feeStructureBeforeCreate, beforeUpdate: feeStructureBeforeUpdate }],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {
