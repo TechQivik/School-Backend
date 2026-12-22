@@ -272,9 +272,6 @@ export const myResults = asyncHandler(async (req, res) => {
     const acknowledgement = acknowledgementByExam.get(String(exam._id));
     out.push({ examId: exam._id, name: exam.name, term: exam.term, startDate: exam.startDate,
       summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.rankedCount } : null,
-      // marks per subject with the class average (parent app: subject bars)
-      subjects: r ? r.subjects.map((s) => { const st = stats.subjects.find((x) => String(x.subjectId) === String(s.subjectId)); return { subject: s.subject, marks: s.marks, maxMarks: s.maxMarks, absent: s.absent, grade: s.grade, pass: s.pass, classAverage: st?.average ?? null, highest: st?.highest ?? null }; }) : [],
-      classAverage: stats.classAverage,
       acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt, signatureType: acknowledgement.signatureType || null, signatureName: acknowledgement.signatureName || '', signatureImage: acknowledgement.signatureImage || '', signedAt: acknowledgement.signedAt || acknowledgement.acknowledgedAt } : null });
   }
   res.json({ success: true, data: { child: { _id: child._id, name: child.name }, exams: out } });

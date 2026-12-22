@@ -129,9 +129,7 @@ function auditMetadata(req) {
   ).trim().slice(0, 100);
   return {
     ip,
-    // City / region / country come only from Cloudflare (worker.js sets them from request.cf).
-    // On a normal Node server (Hostinger) these headers would come from the visitor and could be faked, so they are left empty.
-    location: ip && !globalThis.__nodeServer ? {
+    location: ip ? {
       city: String(req.get('x-schoolflow-cf-city') || '').slice(0, 100),
       region: String(req.get('x-schoolflow-cf-region') || '').slice(0, 100),
       country: String(req.get('x-schoolflow-cf-country') || req.get('cf-ipcountry') || '').slice(0, 100),
