@@ -1,6 +1,6 @@
-// Frontend and backend live on different *.workers.dev subdomains. workers.dev is on
-// the Public Suffix List, so the browser treats them as different sites: the session
-// cookie must be SameSite=None; Secure or it is never sent back with API calls.
+// The website and the backend can be on different sites (e.g. two *.workers.dev subdomains –
+// workers.dev is on the Public Suffix List). The session cookie must then be SameSite=None; Secure,
+// or the browser never sends it back. On Hostinger (education. / educationapi.techqivik.com) it works the same way.
 function cookieOptions() {
   const isProd = process.env.NODE_ENV === 'production';
   return {

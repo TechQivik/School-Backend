@@ -28,6 +28,7 @@ import * as FB from '../modules/feedback.controller.js';
 import DeviceToken from '../models/DeviceToken.js';
 import { pushConfigured, sendToUsers } from '../utils/push.js';
 import * as RCD from '../modules/reportcard.controller.js';
+import * as FV from '../controllers/family-view.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
@@ -40,6 +41,15 @@ import User from '../models/User.js';
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+/** Events: a holiday / event may run several days (endDate), never ending before it starts. */
+function eventDates(data, existing = {}) {
+  const from = data.date ?? existing.date, to = data.endDate ?? existing.endDate;
+  if (data.type !== undefined && !['EVENT', 'HOLIDAY'].includes(data.type)) throw new HttpError(400, 'Choose Event or Holiday.');
+  if (data.endDate === '') data.endDate = null;
+  if (from && to && new Date(to) < new Date(from)) throw new HttpError(400, 'The end date cannot be before the start date.');
+  if ((data.type ?? existing.type) === 'HOLIDAY' && !from) throw new HttpError(400, 'Choose the holiday date.');
+  return data;
+}
 const feedbackWriters = ['PARENT', 'STUDENT', 'TEACHER'];
 registerDefaults('FEEDBACK', { readRoles: ALL, createRoles: feedbackWriters, editRoles: ADMIN, deleteRoles: [] });
 const CERTIFICATE_LIMIT = 4 * 1024 * 1024;
@@ -281,6 +291,9 @@ router.post('/marks', authorize(...T), requireModule('EXAMS'), gate('edit', T, '
 router.get('/exams/:id/marks-sheet', authorize(...T), requireModule('EXAMS'), gate('view', T, 'MARKS'), EX.marksSheet);
 router.get('/exams/:id/results', authorize(...ALL), requireModule('EXAMS'), EX.examResults);
 router.get('/my-results', authorize('PARENT', 'STUDENT'), requireModule('EXAMS'), EX.myResults);
+// Parent app: a child's month of attendance (days, totals, holidays, leave) and the school calendar of a month
+router.get('/my-attendance', authorize('PARENT', 'STUDENT'), requireModule('STUDENT_ATTENDANCE'), FV.myAttendance);
+router.get('/calendar', authorize(...ALL), FV.calendar);
 router.post('/exams/:id/publish', authorize(...T), requireModule('EXAMS'), gate('edit', T, 'MARKS'), EX.publishExam);
 router.post('/exams/:id/unpublish', authorize(...ADMIN), requireModule('EXAMS'), gate('edit', ADMIN, 'MARKS'), EX.unpublishExam);
 router.post('/exams/:id/report-card/:studentId/acknowledge', authorize('PARENT'), requireModule('EXAMS'), EX.acknowledgeReportCard);
@@ -354,7 +367,7 @@ router.delete('/devices', authorize(...ALL), asyncHandler(async (req, res) => {
   res.json({ success: true, data: { removed: !!token } });
 }));
 router.post('/devices/test', authorize(...ALL), asyncHandler(async (req, res) => {
-  if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (Firebase secrets missing in Cloudflare).');
+  if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (the Firebase keys are missing in the server settings).');
   const devices = await DeviceToken.countDocuments({ userId: req.user._id });
   if (!devices) throw new HttpError(404, 'This phone is not registered for notifications yet. Allow notifications in the app, then try again.');
   const r = await sendToUsers([req.user._id], { title: 'Test notification ✅', body: `Hello ${String(req.user.name || '').split(' ')[0] || 'there'}! Phone notifications are working.`, data: { url: '/home', source: 'TEST' } });
@@ -940,7 +953,17 @@ async function timetableClass(req, classId) {
 router.get('/timetable/class/:classId', authorize(...ALL), requireModule('TIMETABLE'), gate('view', ALL, 'TIMETABLE'), asyncHandler(async (req, res) => {
   const cls = await timetableClass(req, req.params.classId);
   const items = await O.Period.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId: cls._id }).sort({ day: 1, period: 1 }).lean();
-  res.json({ success: true, data: { class: cls, items } });
+  // Names for the app's day view (parents cannot list subjects / teachers): subject, and the period's teacher or else the subject's teacher.
+  const subjects = await A.Subject.find({ schoolId: req.user.schoolId, _id: { $in: [...new Set(items.map((i) => String(i.subjectId)).filter((id) => mongoose.isValidObjectId(id)))] } }).select('name teacherId').lean();
+  const subjectById = new Map(subjects.map((x) => [String(x._id), x]));
+  const teacherIds = [...new Set([...items.map((i) => i.teacherId), ...subjects.map((x) => x.teacherId)].filter(Boolean).map(String))];
+  const teachers = teacherIds.length ? await A.Teacher.find({ schoolId: req.user.schoolId, _id: { $in: teacherIds } }).select('name').lean() : [];
+  const teacherName = new Map(teachers.map((t) => [String(t._id), t.name]));
+  const named = items.map((i) => {
+    const subj = subjectById.get(String(i.subjectId));
+    return { ...i, subjectName: subj?.name || '', teacherName: teacherName.get(String(i.teacherId || subj?.teacherId || '')) || '' };
+  });
+  res.json({ success: true, data: { class: cls, items: named } });
 }));
 router.put('/timetable/class/:classId', authorize(...ADMIN), requireModule('TIMETABLE'), gate('edit', ADMIN, 'TIMETABLE'), asyncHandler(async (req, res) => {
   const cls = await timetableClass(req, req.params.classId);
@@ -1360,7 +1383,8 @@ const defs = [
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
-  ['events', O.Event, 'EVENTS', f('name', 'date', 'description', 'gallery'), { readRoles: ALL }],
+  ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'description', 'gallery'), { readRoles: ALL,
+    beforeCreate: async (_req, data) => ({ data: eventDates(data) }), beforeUpdate: async (_req, data, existing) => eventDates(data, existing) }],
   ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
   ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'classId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: portfolioBeforeCreate, beforeUpdate: portfolioBeforeUpdate }],
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
