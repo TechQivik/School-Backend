@@ -15,8 +15,9 @@
   // Workers AI (used by the AI assistant, homework helper, translation and learning games)
   "ai": { "binding": "AI" },
 
-  // Every minute: create five-minute timetable and extra-session reminders, and deliver due notifications.
-  "triggers": { "crons": ["* * * * *"] },
+  // The every-minute reminder job now runs on the Hostinger server (src/server.js), so it is off here –
+  // otherwise reminders would be sent twice. To run the backend on Cloudflare again, put back: "crons": ["* * * * *"]
+  "triggers": { "crons": [] },
 
   // Non-secret settings. Secrets (MONGODB_URI, JWT_SECRET) are NOT stored here:
   // add them in Cloudflare dashboard -> school-backend -> Settings -> Variables and Secrets.
