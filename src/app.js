@@ -48,7 +48,8 @@ app.use('/api/v1/auth', (req, res, next) => {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     // On Cloudflare the client IP arrives in CF-Connecting-IP.
-    keyGenerator: (r) => r.headers['cf-connecting-ip'] || r.ip || 'unknown',
+    // CF-Connecting-IP is only trusted on Cloudflare; on a normal server (Hostinger) anyone could fake it.
+    keyGenerator: (r) => (globalThis.__nodeServer ? r.ip : r.headers['cf-connecting-ip'] || r.ip) || 'unknown',
     validate: false,
     // Only count login attempts (POST). Page loads call GET /auth/me and must not use up the quota.
     skip: (r) => r.method !== 'POST',
@@ -68,15 +69,19 @@ app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/branches', branchRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterChanges: sends new notices to phones (utils/push.js)
-// Called only by the Cloudflare cron (worker.js blocks this path from the internet): sends notices whose From date has come.
+/** Every minute: class / session reminders and notices whose From date has come. */
+export async function runDueJobs() {
+  const reminders = await createUpcomingPeriodReminders();
+  const extraSessionReminders = await createUpcomingExtraSessionReminders();
+  const delivery = await deliverDueNotifications();
+  return { reminders, extraSessionReminders, delivery };
+}
+// Called only by the Cloudflare cron (worker.js blocks this path from the internet).
+// On a normal Node server (Hostinger) server.js runs the jobs itself, so this path is closed.
 app.post('/api/v1/internal/push-due', async (req, res) => {
-  if (req.headers['x-internal-cron'] !== '1') return res.status(404).json({ success: false, message: 'Not found.' });
-  try {
-    const reminders = await createUpcomingPeriodReminders();
-    const extraSessionReminders = await createUpcomingExtraSessionReminders();
-    const delivery = await deliverDueNotifications();
-    res.json({ success: true, data: { reminders, extraSessionReminders, delivery } });
-  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+  if (globalThis.__nodeServer || req.headers['x-internal-cron'] !== '1') return res.status(404).json({ success: false, message: 'Not found.' });
+  try { res.json({ success: true, data: await runDueJobs() }); }
+  catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 app.use(notFound);
 app.use(errorHandler);
