@@ -13,6 +13,7 @@ import adminRoutes from './routes/admin.routes.js';
 import { deliverDueNotifications, pushAfterChanges } from './utils/push.js';
 import { createUpcomingPeriodReminders } from './utils/timetableNotifications.js';
 import { createUpcomingExtraSessionReminders } from './utils/extraSessionNotifications.js';
+import { runDueFinanceRecurring } from './controllers/platform-finance.controller.js';
 import schoolModuleRoutes from './routes/school-modules.routes.js';
 import { notFound, errorHandler } from './middleware/error.middleware.js';
 import connectDB from './config/db.js';
@@ -48,7 +49,6 @@ app.use('/api/v1/auth', (req, res, next) => {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     // On Cloudflare the client IP arrives in CF-Connecting-IP.
-    // CF-Connecting-IP is only trusted on Cloudflare; on a normal server (Hostinger) anyone could fake it.
     keyGenerator: (r) => (globalThis.__nodeServer ? r.ip : r.headers['cf-connecting-ip'] || r.ip) || 'unknown',
     validate: false,
     // Only count login attempts (POST). Page loads call GET /auth/me and must not use up the quota.
@@ -76,12 +76,16 @@ export async function runDueJobs() {
   const delivery = await deliverDueNotifications();
   return { reminders, extraSessionReminders, delivery };
 }
-// Called only by the Cloudflare cron (worker.js blocks this path from the internet).
-// On a normal Node server (Hostinger) server.js runs the jobs itself, so this path is closed.
+// Called only by the Cloudflare cron. A Node server runs these jobs itself.
 app.post('/api/v1/internal/push-due', async (req, res) => {
   if (globalThis.__nodeServer || req.headers['x-internal-cron'] !== '1') return res.status(404).json({ success: false, message: 'Not found.' });
-  try { res.json({ success: true, data: await runDueJobs() }); }
-  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+  try {
+    res.json({ success: true, data: await runDueJobs() });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+app.post('/api/v1/internal/finance-recurring-due', async (req, res, next) => {
+  if (globalThis.__nodeServer || req.headers['x-internal-cron'] !== '1') return res.status(404).json({ success: false, message: 'Not found.' });
+  try { await runDueFinanceRecurring(req, res, next); } catch (error) { next(error); }
 });
 app.use(notFound);
 app.use(errorHandler);

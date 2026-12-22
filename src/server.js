@@ -1,34 +1,45 @@
 import 'dotenv/config';
 import app, { runDueJobs } from './app.js';
 import connectDB from './config/db.js';
+import { processDueFinanceRecurring } from './controllers/platform-finance.controller.js';
 
-// Running as a normal Node server (Hostinger, VPS, your computer) – not as a Cloudflare Worker.
 globalThis.__nodeServer = true;
-// Hostinger puts one proxy in front of the app; it adds the visitor's IP to X-Forwarded-For.
-// Only that hop is trusted, so nobody can fake their IP to dodge the login limit.
 app.set('trust proxy', Number(process.env.TRUST_PROXY || 1));
 
 const PORT = process.env.PORT || 5000;
+let jobsRunning = false;
 
-// Every minute: class / extra-session reminders and due phone notifications
-// (on Cloudflare a cron trigger does this; here the server does it itself).
-// Set RUN_JOBS=off if a second copy of the server runs, so reminders are not sent twice.
-let running = false;
 async function tick() {
-  if (running) return;
-  running = true;
+  if (jobsRunning) return;
+  jobsRunning = true;
   try {
-    const r = await runDueJobs();
-    const n = (r.reminders?.created || 0) + (r.extraSessionReminders?.created || 0) + (r.delivery?.sent || 0);
-    if (n) console.log('[jobs]', JSON.stringify(r).slice(0, 300));
-  } catch (e) { console.error('[jobs]', e.message); }
-  finally { running = false; }
+    const result = await runDueJobs();
+    const count = (result.reminders?.created || 0)
+      + (result.extraSessionReminders?.created || 0)
+      + (result.delivery?.sent || 0);
+    if (count) console.log('[jobs]', JSON.stringify(result).slice(0, 300));
+  } catch (error) {
+    console.error('[jobs]', error.message);
+  }
+  try {
+    const result = await processDueFinanceRecurring();
+    if (result.created) console.log('[finance recurring]', JSON.stringify(result));
+  } catch (error) {
+    console.error('[finance recurring]', error.message);
+  } finally {
+    jobsRunning = false;
+  }
 }
 
 connectDB()
   .then(() => {
-    app.listen(PORT, () => console.log(`SchoolFlow API [build subscriptions-v2] running on port ${PORT}`));
-    if (process.env.RUN_JOBS !== 'off') { setTimeout(tick, 15000); setInterval(tick, 60000); }
+    app.listen(PORT, () => {
+      console.log(`SchoolFlow API [build subscriptions-v2] running on port ${PORT}`);
+      if (process.env.RUN_JOBS !== 'off') {
+        setTimeout(tick, 15_000);
+        setInterval(tick, 60_000);
+      }
+    });
   })
   .catch((error) => {
     console.error('Unable to start API:', error.message);
