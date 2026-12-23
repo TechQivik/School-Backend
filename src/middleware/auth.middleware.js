@@ -17,19 +17,19 @@ export const authenticate = asyncHandler(async (req, _res, next) => {
   }
   const user = await User.findById(payload.sub).select('name email role schoolId branchId isActive');
   if (!user || !user.isActive) throw new HttpError(401, 'This account is unavailable.');
-  const accountRole = user.role;
   req.user = {
     ...user.toObject(),
     id: user.id,
-    accountRole,
-    role: ['PRINCIPAL', 'CORRESPONDENT'].includes(accountRole) ? 'SCHOOL_ADMIN' : accountRole,
+    permissionRole: ['PRINCIPAL', 'CORRESPONDENT'].includes(user.role) ? 'SCHOOL_ADMIN' : user.role,
   };
   next();
 });
 
 export function authorize(...roles) {
   return (req, _res, next) => {
-    if (!req.user || !roles.includes(req.user.role)) return next(new HttpError(403, 'You do not have permission to perform this action.'));
+    if (!req.user || !roles.some((role) => role === req.user.role || role === req.user.permissionRole)) {
+      return next(new HttpError(403, 'You do not have permission to perform this action.'));
+    }
     next();
   };
 }

@@ -14,9 +14,15 @@ function inherit(map, prefix = '') {
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 // Only the TEACHER role is configurable. PARENT / STUDENT access is fixed by the route rules plus the
 // "own child only" filter in family.js, so a setting here can never expose another family's data.
-export const EDITABLE_ROLES = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT'];
-// Who may change which role's menu/permissions:  Super Admin -> a school's SCHOOL_ADMIN;  School Admin -> TEACHER and PARENT of their own school.
-export const MANAGED_BY = { SCHOOL_ADMIN: 'SUPER_ADMIN', TEACHER: 'SCHOOL_ADMIN', PARENT: 'SCHOOL_ADMIN' };
+export const EDITABLE_ROLES = ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT', 'TEACHER', 'PARENT'];
+// Super Admin controls school leadership; School Admin controls teacher and parent access.
+export const MANAGED_BY = {
+  SCHOOL_ADMIN: 'SUPER_ADMIN',
+  PRINCIPAL: 'SUPER_ADMIN',
+  CORRESPONDENT: 'SUPER_ADMIN',
+  TEACHER: 'SCHOOL_ADMIN',
+  PARENT: 'SCHOOL_ADMIN',
+};
 
 // moduleKey -> { role -> Set(actions) }. Filled by crudRouter() from the route definitions; used for display + as the default.
 const defaults = new Map();
@@ -32,19 +38,14 @@ export const defaultMatrix = (role) => Object.fromEntries(registeredModules().ma
 
 // Per-school cache of override rows (platform rows + that school's rows), 20 s TTL.
 const cache = new Map();
-const userCache = new Map();
-export const clearPermissionCache = () => { cache.clear(); userCache.clear(); };
+export const clearPermissionCache = () => { cache.clear(); };
 
 // Per-teacher rows for the school's current academic year: module -> Set(actions). Empty map = no personal setting.
 export async function userOverrides(userId, schoolId) {
-  const key = String(userId);
-  const hit = userCache.get(key);
-  if (hit && Date.now() - hit.at < 20_000) return hit.map;
   const map = new Map();
   const year = await AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
   if (year) for (const r of await UserPermission.find({ userId, academicYearId: year._id }).lean()) map.set(r.moduleKey, new Set(r.actions));
   inherit(map);
-  userCache.set(key, { at: Date.now(), map });
   return map;
 }
 async function overridesFor(schoolId) {
@@ -64,12 +65,19 @@ async function overridesFor(schoolId) {
 export async function effectiveMatrix(role, schoolId = null, userId = null) {
   const o = await overridesFor(schoolId);
   const mine = role === 'TEACHER' && userId && schoolId ? await userOverrides(userId, schoolId) : null;
+  const adminMatrix = ['PRINCIPAL', 'CORRESPONDENT'].includes(role) && schoolId
+    ? await effectiveMatrix('SCHOOL_ADMIN', schoolId)
+    : null;
   const out = {};
   const modules = new Set([...registeredModules(), ...(await activeModuleKeys())]);
   for (const m of modules) {
     if (role === 'SCHOOL_ADMIN') {            // full access unless the Super Admin narrowed it for this school
       const row = o.get(`SCHOOL_ADMIN:${m}`);
       out[m] = row ? ACTIONS.filter((a) => row.has(a)) : [...ACTIONS];
+    } else if (adminMatrix) {
+      const row = o.get(`${role}:${m}`);
+      const granted = row ? ACTIONS.filter((a) => row.has(a)) : adminMatrix[m] || [];
+      out[m] = granted.filter((action) => adminMatrix[m]?.includes(action));
     } else if (mine?.size) out[m] = [...(mine.get(m) || [])];
     else {
       const row = o.get(`${role}:${m}`), base = defaults.get(m)?.[role] || [];
@@ -98,18 +106,23 @@ export async function platformMatrix(role) { // Super Admin view: platform rows 
 export const gate = (action, roles, moduleKey) => async (req, _res, next) => {
   try {
     const role = req.user?.role, schoolId = req.user?.schoolId;
-    let allowed = roles.includes(role);
+    let allowed = roles.includes(role) || roles.includes(req.user?.permissionRole);
     if (schoolId && EDITABLE_ROLES.includes(role)) {
       const o = await overridesFor(schoolId);
       const row = o.get(`${role}:${moduleKey}`);
       if (role === 'SCHOOL_ADMIN') { if (row) allowed = allowed && row.has(action); }               // narrowed by the Super Admin
+      else if (role === 'PRINCIPAL' || role === 'CORRESPONDENT') {
+        const adminRow = o.get(`SCHOOL_ADMIN:${moduleKey}`);
+        const leaderAllowed = row ? row.has(action) : !adminRow || adminRow.has(action);
+        allowed = allowed && leaderAllowed && (!adminRow || adminRow.has(action));
+      }
       else if (role === 'PARENT') { if (row) allowed = allowed && row.has(action); }                // narrowed by the School Admin
       else {                                                                                       // TEACHER
         const mine = await userOverrides(req.user._id, schoolId);
         if (mine.size) allowed = mine.get(moduleKey)?.has(action) ?? false;                         // this teacher's own setting wins
         else if (row) allowed = row.has(action);
       }
-      if (role !== 'SCHOOL_ADMIN' && !adminCanView(o, moduleKey)) allowed = false;
+      if (role !== 'SCHOOL_ADMIN' && role !== 'PRINCIPAL' && role !== 'CORRESPONDENT' && !adminCanView(o, moduleKey)) allowed = false;
     }
     return allowed ? next() : next(new HttpError(403, 'You do not have permission to perform this action.'));
   } catch (e) { return next(e); }

@@ -16,6 +16,8 @@ import Module from '../models/Module.js';
 // Teacher / Parent settings are read-only for the Super Admin; the Student role is fixed.
 const META = {
   SCHOOL_ADMIN: { label: 'School Admin', description: 'Runs one school. The Super Admin decides which modules appear for them.' },
+  PRINCIPAL: { label: 'Principal', description: 'School leadership access set by the Super Admin, limited to the School Admin’s enabled modules.' },
+  CORRESPONDENT: { label: 'Correspondent', description: 'School leadership access set by the Super Admin, limited to the School Admin’s enabled modules.' },
   TEACHER: { label: 'Teacher', description: 'Staff login. The School Admin decides which modules appear for teachers.' },
   PARENT: { label: 'Parent', description: 'Sees only their own child\'s records. The School Admin decides which modules appear (mobile app).' },
   STUDENT: { label: 'Student', description: 'Sees only their own records. Fixed by the system.' },
@@ -30,7 +32,9 @@ async function scopeOf(req) {
   if (!mongoose.isValidObjectId(id) || !(await School.exists({ _id: id }))) throw new HttpError(404, 'School not found.');
   return new mongoose.Types.ObjectId(id);
 }
-const canEdit = (req, role, scope) => (isSuper(req) ? (scope ? role === 'SCHOOL_ADMIN' : role === 'TEACHER') : ['TEACHER', 'PARENT'].includes(role));
+const canEdit = (req, role, scope) => (isSuper(req)
+  ? (scope ? ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT'].includes(role) : role === 'TEACHER')
+  : ['TEACHER', 'PARENT'].includes(role));
 
 async function planModules(scope) {
   const active = await activeModuleKeys();
@@ -46,10 +50,15 @@ async function planModules(scope) {
 export const listRoles = asyncHandler(async (req, res) => {
   const scope = await scopeOf(req);
   const counts = Object.fromEntries((await User.aggregate([{ $match: scope ? { schoolId: scope } : {} }, { $group: { _id: '$role', n: { $sum: 1 } } }])).map((c) => [c._id, c.n]));
-  const keys = scope ? ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'] : ['TEACHER'];
+  const keys = scope
+    ? isSuper(req)
+      ? ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT', 'TEACHER', 'PARENT', 'STUDENT']
+      : ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']
+    : ['TEACHER'];
   const roles = keys.map((key) => ({ key, ...META[key], userCount: counts[key] || 0, editable: canEdit(req, key, scope), managedBy: MANAGED_BY[key] || null, locked: !canEdit(req, key, scope) }));
   const matrix = {};
   for (const r of keys) matrix[r] = scope ? await effectiveMatrix(r, scope) : await platformMatrix(r);
+  const schoolAdminMatrix = scope ? matrix.SCHOOL_ADMIN || await effectiveMatrix('SCHOOL_ADMIN', scope) : null;
   let modules = await planModules(scope);
   if (!isSuper(req)) modules = modules.filter((m) => matrix.SCHOOL_ADMIN[m]?.includes('view'));   // the School Admin can only hand out what it has itself
   const customised = scope ? await RolePermission.countDocuments({ schoolId: scope }) > 0 : false;
@@ -57,7 +66,7 @@ export const listRoles = asyncHandler(async (req, res) => {
   const moduleRows = await Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean();
   const moduleLabels = Object.fromEntries(moduleRows.map(({ key, name }) => [key, name]));
   const moduleScreens = Object.fromEntries(moduleRows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
-  res.json({ success: true, data: { roles, modules, moduleLabels, moduleScreens, actions: ACTIONS, matrix, ceiling: { PARENT: defaultMatrix('PARENT') }, scope: scope ? 'school' : 'platform', customised, customisedBy } });
+  res.json({ success: true, data: { roles, modules, moduleLabels, moduleScreens, actions: ACTIONS, matrix, ceiling: { PARENT: defaultMatrix('PARENT'), PRINCIPAL: schoolAdminMatrix, CORRESPONDENT: schoolAdminMatrix }, scope: scope ? 'school' : 'platform', customised, customisedBy } });
 });
 
 export const saveRolePermissions = asyncHandler(async (req, res) => {
@@ -67,13 +76,18 @@ export const saveRolePermissions = asyncHandler(async (req, res) => {
   const perms = req.body?.permissions;
   if (!perms || typeof perms !== 'object') throw new HttpError(400, 'permissions object is required.');
   const known = new Set(await planModules(scope));
-  const adminMatrix = !isSuper(req) ? await effectiveMatrix('SCHOOL_ADMIN', scope) : null;
+  const leadershipRole = ['PRINCIPAL', 'CORRESPONDENT'].includes(role);
+  const adminMatrix = !isSuper(req) || leadershipRole ? await effectiveMatrix('SCHOOL_ADMIN', scope) : null;
   const ops = [];
   for (const [moduleKey, actions] of Object.entries(perms)) {
     if (!known.has(moduleKey) || !Array.isArray(actions)) throw new HttpError(400, `Invalid module entry: ${moduleKey}`);
     let clean = [...new Set(actions)].filter((a) => ACTIONS.includes(a));
     if (role === 'PARENT') clean = clean.filter((a) => defaultMatrix('PARENT')[moduleKey]?.includes(a));   // a parent can never get more than the route allows
-    if (adminMatrix && !adminMatrix[moduleKey]?.includes('view')) clean = [];            // not available to the School Admin => cannot be given away
+    if (adminMatrix) {
+      clean = adminMatrix[moduleKey]?.includes('view')
+        ? clean.filter((action) => adminMatrix[moduleKey].includes(action))
+        : [];
+    }
     if (clean.length && !clean.includes('view')) clean.push('view'); // create/edit/delete need view
     ops.push({ updateOne: { filter: { schoolId: scope, role, moduleKey }, update: { $set: { actions: clean } }, upsert: true } });
   }

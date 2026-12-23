@@ -32,6 +32,7 @@ import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js
 import { syncStudentParent } from '../utils/studentParent.js';
 import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 import Module from '../models/Module.js';
 import School from '../models/School.js';
 import Branch from '../models/Branch.js';
@@ -423,7 +424,7 @@ async function leaveBeforeCreate(req, data) {
   if (!['STUDENT', 'STAFF'].includes(data.applicantType)) throw new HttpError(400, 'Choose Student or Staff.');
   if (!['LEAVE', 'OD', 'PERMISSION'].includes(data.leaveType || 'LEAVE')) throw new HttpError(400, 'Choose Leave, OD, or Permission.');
   data.leaveType ||= 'LEAVE';
-  if (data.leaveType === 'PERMISSION' && data.applicantType !== 'STAFF') throw new HttpError(400, 'Permission requests are available to staff only.');
+  if (data.leaveType === 'PERMISSION' && !['TEACHER', 'STUDENT'].includes(req.user.role)) throw new HttpError(403, 'Permission requests are available to teachers and students.');
   if (req.user.role === 'TEACHER' && data.applicantType !== 'STAFF') throw new HttpError(403, 'Teachers can request leave only for themselves.');
   if (req.user.role === 'TEACHER') {
     const ownTeacher = await teacherProfile(req);
@@ -471,7 +472,7 @@ function normalizedLeaveDate(value, label) {
 }
 async function normalizeAndCheckLeave(req, data, existing = null) {
   if (!['LEAVE', 'OD', 'PERMISSION'].includes(data.leaveType)) throw new HttpError(400, 'Choose Leave, OD, or Permission.');
-  if (data.leaveType === 'PERMISSION' && data.applicantType !== 'STAFF') throw new HttpError(400, 'Permission requests are available to staff only.');
+  if (data.leaveType === 'PERMISSION' && !['STAFF', 'STUDENT'].includes(data.applicantType)) throw new HttpError(400, 'Permission requests are available to teachers and students.');
   const fromDate = normalizedLeaveDate(data.fromDate, 'From');
   const toDate = normalizedLeaveDate(data.toDate, 'To');
   if (toDate < fromDate) throw new HttpError(400, 'The "To" date cannot be before the "From" date.');
@@ -494,8 +495,9 @@ async function normalizeAndCheckLeave(req, data, existing = null) {
     data.durationHours = null;
   }
   if (!mongoose.isValidObjectId(data.applicantId)) return;
+  if (data.leaveType === 'PERMISSION') return;
   const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
-  const blockTypes = school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD', 'PERMISSION'];
+  const blockTypes = school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD'];
   if (!blockTypes.includes(data.leaveType)) return;
   const duplicate = await O.Leave.findOne({
     schoolId: req.user.schoolId,
@@ -510,7 +512,7 @@ async function normalizeAndCheckLeave(req, data, existing = null) {
 }
 
 async function leaveBeforeUpdate(req, patch, existing) {
-  if (!['PENDING'].includes(existing.status) && req.user.role !== 'SCHOOL_ADMIN') throw new HttpError(409, 'Only pending leave requests can be edited.');
+  if (!['PENDING'].includes(existing.status) && !isSchoolAdminRole(req.user)) throw new HttpError(409, 'Only pending leave requests can be edited.');
   if (req.user.role === 'TEACHER') {
     const teacher = await teacherProfile(req);
     if (!teacher || existing.applicantType !== 'STAFF' || String(existing.applicantId) !== String(teacher._id)) {
@@ -537,7 +539,7 @@ async function leaveBeforeUpdate(req, patch, existing) {
 }
 
 async function leaveBeforeDelete(req, existing) {
-  if (req.user.role === 'SCHOOL_ADMIN') return;
+  if (isSchoolAdminRole(req.user)) return;
   if (existing.status !== 'PENDING') throw new HttpError(409, 'Only pending leave requests can be deleted.');
   if (req.user.role === 'TEACHER') {
     const teacher = await teacherProfile(req);
@@ -605,16 +607,16 @@ async function leaveReadExtra(req) {
 
 router.get('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('view', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
   const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
-  res.json({ success: true, data: { duplicateBlockTypes: school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD', 'PERMISSION'] } });
+  res.json({ success: true, data: { duplicateBlockTypes: (school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD']).filter(type => ['LEAVE', 'OD'].includes(type)) } });
 }));
 router.put('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('edit', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
   const values = req.body?.duplicateBlockTypes;
-  const allowed = new Set(['LEAVE', 'OD', 'PERMISSION']);
+  const allowed = new Set(['LEAVE', 'OD']);
   if (!Array.isArray(values) || values.some(value => !allowed.has(value))) throw new HttpError(400, 'Choose valid leave request types for duplicate blocking.');
   const duplicateBlockTypes = [...new Set(values)];
   const school = await School.findByIdAndUpdate(req.user.schoolId, { $set: { 'leaveSettings.duplicateBlockTypes': duplicateBlockTypes } }, { new: true }).select('leaveSettings').lean();
   if (!school) throw new HttpError(404, 'School not found.');
-  res.json({ success: true, data: { duplicateBlockTypes: school.leaveSettings.duplicateBlockTypes } });
+  res.json({ success: true, data: { duplicateBlockTypes: school.leaveSettings.duplicateBlockTypes.filter(type => ['LEAVE', 'OD'].includes(type)) } });
 }));
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.
@@ -645,7 +647,7 @@ async function validateTeachingStaff(req, teacherId, branchId) {
   if (!await A.Teacher.exists(filter)) throw new HttpError(400, 'Office staff cannot be assigned as a class or subject teacher.');
 }
 const classBeforeCreate = async (req, data) => {
-  const branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  const branchId = isSchoolAdminRole(req.user) ? req.body.branchId || req.user.branchId : req.user.branchId;
   await validateTeachingStaff(req, data.classTeacherId, branchId);
   await checkGroup(req, data.name, data.group);
   if (!isSenior(data.name)) delete data.group;
@@ -660,7 +662,7 @@ const classBeforeUpdate = async (req, patch, existing) => {
   return patch;
 };
 async function subjectBeforeCreate(req, data) {
-  let branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  let branchId = isSchoolAdminRole(req.user) ? req.body.branchId || req.user.branchId : req.user.branchId;
   if (data.classId) {
     const cls = await A.ClassRoom.findOne({ _id: data.classId, schoolId: req.user.schoolId, ...branchFilter(req) }).select('branchId').lean();
     if (!cls) throw new HttpError(404, 'Class not found in this school or branch.');
@@ -879,7 +881,7 @@ async function invoiceBeforeCreate(req, data) {
   const st = await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId }).lean();
   if (!st) throw new HttpError(404, 'Student not found.');
   if (st.status !== 'ACTIVE') throw new HttpError(400, 'This student is no longer active (TC issued / alumni).');
-  if (req.user.role !== 'SCHOOL_ADMIN' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+  if (!isSchoolAdminRole(req.user) && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
   if (!(Number(data.amount) > 0)) throw new HttpError(400, 'Amount must be greater than zero.');
   if (Number(data.discount) > Number(data.amount)) throw new HttpError(400, 'Discount cannot be more than the amount.');
   delete data.category; data.classId = st.classId;
@@ -1014,7 +1016,7 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
   return patch;
 };
 async function notificationReadExtra(req) {
-  if (req.user.role === 'SCHOOL_ADMIN') return null;
+  if (isSchoolAdminRole(req.user)) return null;
   const now = new Date(), d0 = todayStart();
   return { $and: [
     { $or: [{ fromDate: null }, { fromDate: { $lte: now } }] },
@@ -1061,7 +1063,7 @@ async function meetingBeforeUpdate(req, patch, existing) {
 async function extraBeforeCreate(req, data) {
   const st = mongoose.isValidObjectId(data.studentId) ? await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId }).lean() : null;
   if (!st) throw new HttpError(404, 'Student not found.');
-  if (req.user.role !== 'SCHOOL_ADMIN' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+  if (!isSchoolAdminRole(req.user) && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
   data.classId = st.classId;
   return { data, branchId: st.branchId };
 }
@@ -1145,7 +1147,7 @@ async function maintenanceBeforeCreate(req, data) {
   if (!['CLASSROOM', 'WASHROOM', 'ELECTRICAL', 'PLUMBING', 'EQUIPMENT', 'OTHER'].includes(data.category)) throw new HttpError(400, 'Choose a valid maintenance category.');
   data.status = 'PENDING';
   delete data.completedAt;
-  const branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId || req.user.branchId : req.user.branchId;
+  const branchId = isSchoolAdminRole(req.user) ? req.body.branchId || req.user.branchId : req.user.branchId;
   if (data.assignedStaffId) {
     if (!mongoose.isValidObjectId(data.assignedStaffId) || !await A.Teacher.exists({ _id: data.assignedStaffId, schoolId: req.user.schoolId, branchId })) throw new HttpError(400, 'Choose staff from this school branch.');
   }

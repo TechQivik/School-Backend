@@ -6,6 +6,7 @@ import { loadFamily, ownsStudent } from '../utils/family.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 const CATEGORIES = new Set(['ACADEMIC', 'TEACHING', 'FACILITIES', 'TRANSPORT', 'OTHER']);
 const STATUSES = new Set(['REVIEWED', 'RESOLVED']);
@@ -13,7 +14,7 @@ const STATUSES = new Set(['REVIEWED', 'RESOLVED']);
 export const listFeedback = asyncHandler(async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
-  const filter = req.user.role === 'SCHOOL_ADMIN'
+  const filter = isSchoolAdminRole(req.user)
     ? branchFilter(req)
     : { schoolId: req.user.schoolId, reporterUserId: req.user._id };
   if (req.query.status) {

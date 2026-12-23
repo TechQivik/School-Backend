@@ -6,6 +6,7 @@ import { getPlatformSettings } from '../controllers/settings.controller.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { INCLUDED_WITH, expandModules } from '../config/modules.js';
 import { activeModuleKeys } from '../utils/moduleCatalog.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 // Blocks suspended schools / expired subscriptions, and loads entitled modules.
 export const loadTenant = asyncHandler(async (req, _res, next) => {
@@ -30,7 +31,7 @@ export const requireModule = (moduleKey) => (req, _res, next) =>
 // Branch scope: SCHOOL_ADMIN sees all branches (or one via ?branchId); other roles are pinned to their own branch.
 export function branchFilter(req) {
   const f = { schoolId: req.user.schoolId };
-  if (req.user.role === 'SCHOOL_ADMIN') { if (req.query.branchId) { if (!mongoose.isValidObjectId(req.query.branchId)) throw new HttpError(400, 'Invalid branchId.'); f.branchId = new mongoose.Types.ObjectId(req.query.branchId); } }
+  if (isSchoolAdminRole(req.user)) { if (req.query.branchId) { if (!mongoose.isValidObjectId(req.query.branchId)) throw new HttpError(400, 'Invalid branchId.'); f.branchId = new mongoose.Types.ObjectId(req.query.branchId); } }
   else if (req.user.branchId) f.branchId = req.user.branchId;
   return f;
 }

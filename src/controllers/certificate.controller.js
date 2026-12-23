@@ -6,6 +6,7 @@ import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
 import { buildCertificatesPdf } from '../utils/certificatePdf.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 const TYPES = ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'];
 const PREFIX = { BONAFIDE: 'BON', TC: 'TC', CONDUCT: 'CON', ACHIEVEMENT: 'ACH' };
@@ -19,7 +20,7 @@ export async function certificateBeforeCreate(req, data) {
   if (!mongoose.isValidObjectId(data.studentId)) throw new HttpError(400, 'Choose a student.');
   const st = await Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId }).select('branchId').lean();
   if (!st) throw new HttpError(404, 'Student not found.');
-  if (req.user.role !== 'SCHOOL_ADMIN' && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
+  if (!isSchoolAdminRole(req.user) && String(st.branchId) !== String(req.user.branchId)) throw new HttpError(403, 'This student belongs to another branch.');
   if (!data.serialNo) data.serialNo = serial(data.type, (await serialStart(req.user.schoolId, data.type)) + 1, data.issuedOn);
   return { data, branchId: st.branchId };
 }

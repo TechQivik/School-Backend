@@ -13,7 +13,7 @@ function issueToken(user) {
   });
 }
 async function publicUser(user) {
-  const role = user.accountRole || user.role;
+  const role = user.role;
   const base = {
     id: user._id,
     name: user.name,

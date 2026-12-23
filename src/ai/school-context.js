@@ -6,6 +6,7 @@ import { Attendance, Event, Exam, FeeInvoice, Homework, InventoryItem, Leave, Ma
 import { effectiveMatrix } from '../utils/permissions.js';
 import { indiaToday } from './context.js';
 import { sessionsOf } from '../utils/attendance.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 const safe = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
 const short = (name) => { const p = String(name || '').trim().split(/\s+/).filter(Boolean); return p.length ? `${p[0]}${p.length > 1 ? ' ' + p[p.length - 1][0].toUpperCase() + '.' : ''}` : 'Student'; };
@@ -26,7 +27,7 @@ async function teacherClassIds(req) {
 }
 
 export async function schoolFacts(req) {
-  const schoolId = req.user.schoolId, isAdmin = req.user.role === 'SCHOOL_ADMIN';
+  const schoolId = req.user.schoolId, isAdmin = isSchoolAdminRole(req.user);
   const has = (m) => !!req.tenant?.modules?.has?.(m);
   const perms = isAdmin ? null : await safe(() => effectiveMatrix(req.user.role, schoolId, req.user._id), {});
   const canView = (m) => has(m) && (isAdmin || (perms?.[m] || []).includes('view'));

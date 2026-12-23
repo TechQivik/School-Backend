@@ -7,6 +7,7 @@ import User from '../models/User.js';
 import School from '../models/School.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 import { loadFamily } from '../utils/family.js';
 import { teacherClassIds, teacherLogins, teacherProfile } from '../utils/teacherScope.js';
 import { sendToUsers } from '../utils/push.js';
@@ -144,13 +145,13 @@ export const contacts = asyncHandler(async (req, res) => {
 });
 
 /** The School Admin takes part in "School office" chats (they are on the teacher side of the chat). */
-const isOfficeMember = (req, t) => req.user.role === 'SCHOOL_ADMIN' && String(t.teacherUserId) === String(req.user._id);
-const teacherSide = (req) => req.user.role === 'TEACHER' || req.user.role === 'SCHOOL_ADMIN';
+const isOfficeMember = (req, t) => isSchoolAdminRole(req.user) && String(t.teacherUserId) === String(req.user._id);
+const teacherSide = (req) => req.user.role === 'TEACHER' || isSchoolAdminRole(req.user);
 
 function mine(req) {
   if (req.user.role === 'PARENT') return { parentUserId: req.user._id };
   if (req.user.role === 'TEACHER') return { teacherUserId: req.user._id };
-  if (req.user.role === 'SCHOOL_ADMIN') return {};
+  if (isSchoolAdminRole(req.user)) return {};
   throw new HttpError(403, 'Chat is for parents and teachers.');
 }
 const side = (req) => (req.user.role === 'PARENT' ? 'Parent' : 'Teacher');
@@ -167,11 +168,11 @@ async function decorate(threads, req) {
     const s = st.get(String(t.studentId));
     const other = req.user.role === 'PARENT' ? u.get(String(t.teacherUserId)) : u.get(String(t.parentUserId));
     const office = u.get(String(t.teacherUserId))?.role === 'SCHOOL_ADMIN';
-    const member = req.user.role !== 'SCHOOL_ADMIN' || String(t.teacherUserId) === String(req.user._id);
+    const member = !isSchoolAdminRole(req.user) || String(t.teacherUserId) === String(req.user._id);
     return {
       _id: t._id, studentId: t.studentId, studentName: s?.name || 'Student', className: classLabel(classes.find((c) => String(c._id) === String(s?.classId))),
       parentUserId: t.parentUserId, teacherUserId: t.teacherUserId, parentName: u.get(String(t.parentUserId))?.name || 'Parent', teacherName: u.get(String(t.teacherUserId))?.name || 'Teacher',
-      title: req.user.role === 'PARENT' && office ? 'School office' : req.user.role === 'SCHOOL_ADMIN' && !member ? `${u.get(String(t.parentUserId))?.name || 'Parent'} ↔ ${u.get(String(t.teacherUserId))?.name || 'Teacher'}` : other?.name || '—',
+      title: req.user.role === 'PARENT' && office ? 'School office' : isSchoolAdminRole(req.user) && !member ? `${u.get(String(t.parentUserId))?.name || 'Parent'} ↔ ${u.get(String(t.teacherUserId))?.name || 'Teacher'}` : other?.name || '—',
       office,
       lastText: t.lastText || '', lastAt: t.lastAt || t.createdAt, lastMine: String(t.lastSenderId || '') === String(req.user._id),
       unread: req.user.role === 'PARENT' ? t.unreadParent || 0 : member ? t.unreadTeacher || 0 : 0,
@@ -195,7 +196,7 @@ export const threads = asyncHandler(async (req, res) => {
       list = list.filter((thread) => allowed.has(String(thread.studentId)));
     }
   }
-  if (req.user.role === 'SCHOOL_ADMIN') list.sort((a, b) => Number(isOfficeMember(req, b)) - Number(isOfficeMember(req, a)));
+  if (isSchoolAdminRole(req.user)) list.sort((a, b) => Number(isOfficeMember(req, b)) - Number(isOfficeMember(req, a)));
   let items = await decorate(list, req);
   if (req.user.role === 'PARENT') {
     const config = req.chatSettings || await schoolChatSettings(req.user.schoolId);
@@ -275,7 +276,7 @@ async function loadThread(req) {
     if (officeUser ? !config.parentSchoolEnabled : !config.parentTeacherEnabled) throw new HttpError(403, 'This chat channel is currently disabled by your School Admin.');
   }
   if (req.user.role === 'TEACHER' && !config.parentTeacherEnabled) throw new HttpError(403, 'Parent–Teacher chat is currently disabled by your School Admin.');
-  if (req.user.role === 'SCHOOL_ADMIN' && String(t.teacherUserId) === String(req.user._id) && !config.parentSchoolEnabled) throw new HttpError(403, 'Parent–School Administration chat is currently disabled by your School Admin.');
+  if (isSchoolAdminRole(req.user) && String(t.teacherUserId) === String(req.user._id) && !config.parentSchoolEnabled) throw new HttpError(403, 'Parent–School Administration chat is currently disabled by your School Admin.');
   return t;
 }
 
@@ -348,7 +349,7 @@ function readAttachment(a) {
 // POST /school/chat/threads/:id/messages { text?, replyToId?, attachment?: { name, mimeType, data, thumb? } }
 export const send = asyncHandler(async (req, res) => {
   const t = await loadThread(req);
-  if (req.user.role === 'SCHOOL_ADMIN' && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can send messages in this chat.');
+  if (isSchoolAdminRole(req.user) && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can send messages in this chat.');
   const text = String(req.body?.text ?? '').replace(/\r/g, '').trim().slice(0, MAX_TEXT);
   const file = readAttachment(req.body?.attachment);
   if (!text && !file) throw new HttpError(400, 'Type a message.');
@@ -367,7 +368,7 @@ export const send = asyncHandler(async (req, res) => {
   const preview = text || (file ? `${FILE_TYPES[file.mimeType] === 'PDF' ? '📄' : '📷'} ${FILE_TYPES[file.mimeType] === 'PDF' ? file.name : 'Photo'}` : '');
   await ChatThread.updateOne({ _id: t._id }, { $set: { lastText: preview.slice(0, 200), lastAt: m.createdAt, lastSenderId: req.user._id }, $inc: { [teacherSide(req) ? 'unreadParent' : 'unreadTeacher']: 1 } });
   const student = await Student.findOne({ _id: t.studentId, schoolId: req.user.schoolId }).select('name').lean();
-  const title = req.user.role === 'PARENT' ? `${req.user.name || 'Parent'} (${firstName(student?.name)}'s parent)` : req.user.role === 'SCHOOL_ADMIN' ? `School office · about ${firstName(student?.name)}` : `${req.user.name || 'Teacher'} · about ${firstName(student?.name)}`;
+  const title = req.user.role === 'PARENT' ? `${req.user.name || 'Parent'} (${firstName(student?.name)}'s parent)` : isSchoolAdminRole(req.user) ? `School office · about ${firstName(student?.name)}` : `${req.user.name || 'Teacher'} · about ${firstName(student?.name)}`;
   const push = await sendToUsers([other], { title, body: preview.length > 140 ? preview.slice(0, 137) + '…' : preview, data: { source: 'CHAT', url: `/chat/${t._id}`, threadId: t._id } })
     .catch((e) => ({ error: e.message }));
   res.status(201).json({ success: true, data: { message: postOut(typeof m.toObject === 'function' ? m.toObject() : m, req), push: { sent: push?.sent || 0 } } });
@@ -376,7 +377,7 @@ export const send = asyncHandler(async (req, res) => {
 // PUT /school/chat/threads/:id/messages/:postId/reaction { emoji }  – same emoji again removes it
 export const react = asyncHandler(async (req, res) => {
   const t = await loadThread(req);
-  if (req.user.role === 'SCHOOL_ADMIN' && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can react in this chat.');
+  if (isSchoolAdminRole(req.user) && !isOfficeMember(req, t)) throw new HttpError(403, 'Only the parent and the teacher can react in this chat.');
   if (!isId(req.params.postId)) throw new HttpError(404, 'Message not found.');
   const emoji = String(req.body?.emoji || '');
   if (emoji && !REACTIONS.includes(emoji)) throw new HttpError(400, 'Choose one of the reactions.');

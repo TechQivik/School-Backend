@@ -1,6 +1,7 @@
 // Which classes a teacher login looks after: class teacher + subject classes + classes ticked in User accounts.
 import { ClassRoom, Subject, Teacher } from '../models/academic.models.js';
 import User from '../models/User.js';
+import { isSchoolAdminRole } from './roles.js';
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const sameEmail = (email) => ({ $regex: `^\\s*${esc(String(email).trim())}\\s*$`, $options: 'i' });
@@ -50,7 +51,7 @@ export async function teacherLogins(schoolId, teacherIds) {
 
 /** Class ids (strings) the signed-in teacher may see. School Admin: null = every class. */
 export async function teacherClassIds(req) {
-  if (req.user.role === 'SCHOOL_ADMIN') return null;
+  if (isSchoolAdminRole(req.user)) return null;
   if (req.user.role !== 'TEACHER') return [];
   const [teacher, login] = await Promise.all([teacherProfile(req), User.findById(req.user._id).select('classIds').lean()]);
   if (teacher?.staffCategory === 'OFFICE_STAFF') return [];

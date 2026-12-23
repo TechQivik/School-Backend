@@ -75,7 +75,13 @@ export const save = asyncHandler(async (req, res) => {
   });
   await UserPermission.bulkWrite(ops);
   clearPermissionCache();
-  res.json({ success: true, message: `Access saved for ${year.name}.${year.isCurrent ? '' : ' It takes effect when this becomes the current academic year.'}` });
+  const savedRows = await UserPermission.find({ userId: req.params.userId, academicYearId: year._id }).select('moduleKey actions').lean();
+  const savedMatrix = Object.fromEntries(savedRows.map(({ moduleKey, actions }) => [moduleKey, actions]));
+  res.json({
+    success: true,
+    message: `Access saved for ${year.name}.${year.isCurrent ? '' : ' It takes effect when this becomes the current academic year.'}`,
+    data: { matrix: Object.fromEntries([...known].map((moduleKey) => [moduleKey, savedMatrix[moduleKey] || []])) },
+  });
 });
 
 export const reset = asyncHandler(async (req, res) => {

@@ -10,6 +10,7 @@ import { isFamily } from '../utils/family.js';
 import { LANGS, generate, generateJson, translate as translateText } from './provider.js';
 import { childContext, indiaToday, pickChild } from './context.js';
 import { schoolFacts } from './school-context.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 const USER_LIMIT = () => Number(process.env.AI_USER_DAILY_LIMIT) || 40;
 const SCHOOL_LIMIT = () => Number(process.env.AI_SCHOOL_DAILY_LIMIT) || 400;
@@ -57,7 +58,7 @@ export const chat = withLimit('CHAT', async (req) => {
   let context = null, who = 'a school staff member', staffData = null;
   if (!isFamily(req)) {
     staffData = await schoolFacts(req).catch(() => null);
-    who = req.user.role === 'SCHOOL_ADMIN' ? 'the School Admin' : 'a teacher';
+    who = isSchoolAdminRole(req.user) ? 'the School Admin' : 'a teacher';
   }
   if (isFamily(req)) {
     const child = await pickChild(req, req.body?.childId);
@@ -369,7 +370,7 @@ export const schoolBrief = asyncHandler(async (req, res) => {
   try {
     await checkLimit(req);
     summary = await generate([
-      { role: 'system', content: `You are Qivi, the school's AI assistant, writing the "Today at school" briefing for ${req.user.role === 'SCHOOL_ADMIN' ? 'the School Admin' : 'a teacher'} (${data.facts.scope}). Use ONLY this DATA: ${JSON.stringify(data).slice(0, 12000)}
+      { role: 'system', content: `You are Qivi, the school's AI assistant, writing the "Today at school" briefing for ${isSchoolAdminRole(req.user) ? 'the School Admin' : 'a teacher'} (${data.facts.scope}). Use ONLY this DATA: ${JSON.stringify(data).slice(0, 12000)}
 Write:
 1. One headline line with an emoji (overall picture).
 2. 3-6 short bullets of what needs attention today, most urgent first (attendance not marked, absentees, students absent often, pending leave, overdue fees, exam absentees / below-pass marks, homework due, low stock, events, birthdays). Use exact names and numbers from the data; ₹ for money.

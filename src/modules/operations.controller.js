@@ -17,9 +17,10 @@ import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import User from '../models/User.js';
 import { sendToUsers } from '../utils/push.js';
 import { teacherClassIds } from '../utils/teacherScope.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
 
 const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
-const scopeBranch = (req) => (req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId);
+const scopeBranch = (req) => (isSchoolAdminRole(req.user) ? req.body.branchId : req.user.branchId);
 
 // ---- Attendance: one document per (type, date, class) -> upsert makes re-marking idempotent
 export const markAttendance = asyncHandler(async (req, res) => {
@@ -54,7 +55,7 @@ export const attendanceSheet = asyncHandler(async (req, res) => {
     branchId = cls.branchId;
     people = (await Student.find({ schoolId, branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('name admissionNo').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.admissionNo }));
   } else {
-    branchId = req.user.role === 'SCHOOL_ADMIN' ? req.query.branchId : req.user.branchId;
+    branchId = isSchoolAdminRole(req.user) ? req.query.branchId : req.user.branchId;
     if (!mongoose.isValidObjectId(branchId) || !(await Branch.exists({ _id: branchId, schoolId }))) throw new HttpError(400, 'A valid branch is required for staff attendance.');
     people = (await Teacher.find({ schoolId, branchId }).sort({ name: 1 }).select('name staffId').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.staffId }));
   }
@@ -267,7 +268,7 @@ export const enterMarks = asyncHandler(async (req, res) => {
 export const examResults = asyncHandler(async (req, res) => {
   const exam = await Exam.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
   if (!exam) throw new HttpError(404, 'Exam not found.');
-  if (!exam.published && req.user.role !== 'SCHOOL_ADMIN') throw new HttpError(403, 'Results are not published yet.');
+  if (!exam.published && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Results are not published yet.');
   if (isFamily(req) && !(await loadFamily(req)).classIds.some((id) => String(id) === String(exam.classId))) throw new HttpError(404, 'Exam not found.');
   const cls = await ClassRoom.findById(exam.classId).lean();
   const marks = await Mark.find({ examId: exam._id }).lean();
@@ -323,7 +324,7 @@ export const invoicePdf = asyncHandler(async (req, res) => {
   if (['PARENT', 'STUDENT'].includes(req.user.role)) {
     const family = await loadFamily(req);
     if (!family.students.some((st) => String(st._id) === String(inv.studentId))) throw new HttpError(404, 'Invoice not found.');
-  } else if (req.user.role !== 'SCHOOL_ADMIN' && String(inv.branchId) !== String(req.user.branchId)) throw new HttpError(404, 'Invoice not found.');
+  } else if (!isSchoolAdminRole(req.user) && String(inv.branchId) !== String(req.user.branchId)) throw new HttpError(404, 'Invoice not found.');
   const [school, student] = await Promise.all([School.findById(inv.schoolId).select('name city state').lean(), Student.findById(inv.studentId).select('name admissionNo classId').lean()]);
   const cls = student?.classId ? await ClassRoom.findById(student.classId).select('name section').lean() : null;
   const buf = buildInvoicePdf({ inv, school, student, cls });

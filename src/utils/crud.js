@@ -6,6 +6,7 @@ import { requireModule, branchFilter } from '../middleware/tenant.middleware.js'
 import { gate, registerDefaults } from './permissions.js';
 import { familyFilter, isFamily, loadFamily } from './family.js';
 import { normalizeText } from './normalize.js';
+import { isSchoolAdminRole } from './roles.js';
 
 /** Builds the read filter: tenant/branch, plus the family restriction for parents and students. */
 export async function readFilter(req, path) {
@@ -51,7 +52,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
   }));
   r.post('/', gate('create', writeRoles, moduleKey), asyncHandler(async (req, res) => {
     let data = pick(req.body);
-    let branchId = req.user.role === 'SCHOOL_ADMIN' ? req.body.branchId : req.user.branchId;
+    let branchId = isSchoolAdminRole(req.user) ? req.body.branchId : req.user.branchId;
     if (beforeCreate) {
       const out = await beforeCreate(req, data); // must return { data, branchId? }
       data = out.data;
