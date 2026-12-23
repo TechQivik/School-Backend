@@ -5,7 +5,7 @@ import { Parent, Student } from '../models/academic.models.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
-const ROLES = ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+const ROLES = ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT', 'TEACHER', 'PARENT', 'STUDENT'];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const listAdminUsers = asyncHandler(async (req, res) => {
@@ -52,7 +52,7 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
   const u = await User.findById(req.params.id).select('+password');
   if (!u) throw new HttpError(404, 'User not found.');
   const isSelf = String(u._id) === String(req.user._id);
-  const { name, email, isActive, role, newPassword } = req.body || {};
+  const { name, email, isActive, role, newPassword, schoolId, branchId } = req.body || {};
   if (name !== undefined) { if (!String(name).trim()) throw new HttpError(400, 'Name cannot be empty.'); u.name = String(name).trim(); }
   if (email !== undefined && email.toLowerCase().trim() !== u.email) {
     if (!EMAIL.test(email)) throw new HttpError(400, 'Invalid email.');
@@ -64,8 +64,15 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
     if (isSelf) throw new HttpError(400, 'You cannot change your own role.');
     if (!ROLES.includes(role)) throw new HttpError(400, 'Invalid role.');
     if (role === 'SUPER_ADMIN') { u.schoolId = null; u.branchId = null; }
-    else if (!u.schoolId) throw new HttpError(400, 'This user has no school; recreate the user under a school.');
     u.role = role;
+  }
+  if (u.role !== 'SUPER_ADMIN' && (schoolId !== undefined || branchId !== undefined || (role && role !== 'SUPER_ADMIN'))) {
+    const scope = await resolveSchoolScope(u.role, {
+      schoolId: schoolId || u.schoolId,
+      branchId: branchId || u.branchId,
+    });
+    u.schoolId = scope.schoolId;
+    u.branchId = scope.branchId;
   }
   if (newPassword !== undefined && newPassword !== '') { if (String(newPassword).length < 10) throw new HttpError(400, 'Password must be at least 10 characters.'); u.password = newPassword; }
   await u.save();

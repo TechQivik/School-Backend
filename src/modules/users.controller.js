@@ -142,7 +142,7 @@ export const listSchoolUsers = asyncHandler(async (req, res) => {
 });
 
 export const setUserActive = asyncHandler(async (req, res) => {
-  const u = await User.findOneAndUpdate({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }, { isActive: !!req.body.isActive }, { new: true }).select('name email role isActive');
+  const u = await User.findOneAndUpdate({ _id: req.params.id, schoolId: req.user.schoolId, role: { $nin: ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT'] } }, { isActive: !!req.body.isActive }, { new: true }).select('name email role isActive');
   if (!u) throw new HttpError(404, 'User not found.');
   res.json({ success: true, data: { user: u } });
 });
@@ -171,7 +171,7 @@ export const myChildren = asyncHandler(async (req, res) => {
 // Edit a teacher / parent / student login (School Admin). Password reset = send newPassword.
 export const updateSchoolUser = asyncHandler(async (req, res) => {
   if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
-  const u = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } }).select('+password');
+  const u = await User.findOne({ _id: req.params.id, schoolId: req.user.schoolId, role: { $nin: ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT'] } }).select('+password');
   if (!u) throw new HttpError(404, 'User not found.');
   const { name, email, isActive, branchId, newPassword, classIds, teacherId } = req.body || {};
   if (name !== undefined) { if (!String(name).trim()) throw new HttpError(400, 'Name cannot be empty.'); u.name = String(name).trim(); }
@@ -197,7 +197,7 @@ export const updateSchoolUser = asyncHandler(async (req, res) => {
 // Delete a login. Parent/student records stay, but are unlinked from the removed login.
 export const deleteSchoolUser = asyncHandler(async (req, res) => {
   if (!isId(req.params.id)) throw new HttpError(404, 'User not found.');
-  const u = await User.findOneAndDelete({ _id: req.params.id, schoolId: req.user.schoolId, role: { $ne: 'SCHOOL_ADMIN' } });
+  const u = await User.findOneAndDelete({ _id: req.params.id, schoolId: req.user.schoolId, role: { $nin: ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT'] } });
   if (!u) throw new HttpError(404, 'User not found.');
   await Promise.all([
     Parent.updateMany({ schoolId: u.schoolId, userId: u._id }, { $unset: { userId: 1 } }),

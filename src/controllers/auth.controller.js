@@ -13,7 +13,16 @@ function issueToken(user) {
   });
 }
 async function publicUser(user) {
-  const base = { id: user._id, name: user.name, email: user.email, role: user.role, schoolId: user.schoolId, branchId: user.branchId };
+  const role = user.accountRole || user.role;
+  const base = {
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    role,
+    permissionRole: ['PRINCIPAL', 'CORRESPONDENT'].includes(role) ? 'SCHOOL_ADMIN' : role,
+    schoolId: user.schoolId,
+    branchId: user.branchId,
+  };
   if (!user.schoolId) return base;
   const school = await School.findById(user.schoolId).select('name theme branding logoUrl').lean();
   return { ...base, schoolName: school?.name || '', schoolTheme: school?.theme || 'BLUE', schoolBranding: school?.branding || {}, schoolLogoUrl: school?.logoUrl || '' };
@@ -50,6 +59,8 @@ async function loginByRole(req, res, role) {
 }
 export const superAdminLogin = asyncHandler((req, res) => loginByRole(req, res, 'SUPER_ADMIN'));
 export const schoolAdminLogin = asyncHandler((req, res) => loginByRole(req, res, ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']));
+export const principalLogin = asyncHandler((req, res) => loginByRole(req, res, 'PRINCIPAL'));
+export const correspondentLogin = asyncHandler((req, res) => loginByRole(req, res, 'CORRESPONDENT'));
 export const me = asyncHandler(async (req, res) => { await assertSchoolAccess(req.user); res.json({ success: true, data: { user: await publicUser(req.user) } }); });
 export const logout = asyncHandler(async (_req, res) => {
   clearSessionCookie(res);

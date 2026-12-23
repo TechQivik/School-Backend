@@ -17,7 +17,13 @@ export const authenticate = asyncHandler(async (req, _res, next) => {
   }
   const user = await User.findById(payload.sub).select('name email role schoolId branchId isActive');
   if (!user || !user.isActive) throw new HttpError(401, 'This account is unavailable.');
-  req.user = user;
+  const accountRole = user.role;
+  req.user = {
+    ...user.toObject(),
+    id: user.id,
+    accountRole,
+    role: ['PRINCIPAL', 'CORRESPONDENT'].includes(accountRole) ? 'SCHOOL_ADMIN' : accountRole,
+  };
   next();
 });
 
