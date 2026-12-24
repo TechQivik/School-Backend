@@ -71,6 +71,7 @@ export const Notification = tenantModel('Notification', { title: { type: String,
   recipientUserIds: [oid('User')],
   reminderKey: String,
   source: String,
+  invoiceIds: [oid('FeeInvoice')],   // fee notices: the invoices they are about (deleted with the invoice)
   pushedAt: Date }, [[{ schoolId: 1, reminderKey: 1 }, { unique: true, partialFilterExpression: { reminderKey: { $type: 'string' } } }]]); // pushedAt = when sent to phones
 export const Feedback = tenantModel('Feedback', {
   reporterUserId: oid('User', { required: true }),

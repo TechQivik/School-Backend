@@ -70,7 +70,8 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     const extraRead = readExtra ? await readExtra(req) : null;
     const doc = await Model.findOne({ $and: [{ _id: req.params.id }, await readFilter(req, path), ...(extraRead ? [extraRead] : [])] }).lean();
     if (!doc) throw new HttpError(404, 'Not found.');
-    res.json({ success: true, data: { item: doc } });
+    const [item] = decorateItems ? await decorateItems(req, [doc]) : [doc];   // same extra fields as the list (names …)
+    res.json({ success: true, data: { item } });
   }));
   r.patch('/:id', gate('edit', updateRoles || writeRoles, moduleKey), asyncHandler(async (req, res) => {
     let patch = pick(req.body);

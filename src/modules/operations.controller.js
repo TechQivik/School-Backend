@@ -379,7 +379,7 @@ export const generateInvoices = asyncHandler(async (req, res) => {
   const r = await FeeInvoice.bulkWrite(ops);
   const created = r.upsertedCount || 0, existing = ops.length - created;
   const insertedIds = Object.values(r.upsertedIds || {}).map((item) => item?._id || item);
-  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id, { announce: true });
   res.json({ success: true, message: created ? `${created} invoice(s) created for ${students.length} student(s)${existing ? `; ${existing} already existed` : ''}.` : `Nothing new to create: all ${existing} invoice(s) already exist.`, data: { created, existing, students: students.length } });
 });
 
@@ -455,7 +455,7 @@ export const decideInvoicePayment = asyncHandler(async (req, res) => {
     if (recipientUserIds.length) await Notification.create({
       schoolId: invoice.schoolId, branchId: invoice.branchId, title: `Payment ${status.toLowerCase()}`,
       body: `Your payment of ₹${Number(payment.amount).toLocaleString('en-IN')} for ${invoice.title || 'a fee invoice'} was ${status.toLowerCase()}.`,
-      audience: 'TARGETED', recipientUserIds, fromDate: day(new Date()), source: 'FEE_PAYMENT', createdBy: req.user._id,
+      audience: 'TARGETED', recipientUserIds, fromDate: day(new Date()), source: 'FEE_PAYMENT', invoiceIds: [invoice._id], createdBy: req.user._id,
     });
   }
   res.json({ success: true, message: `Payment ${status.toLowerCase()}.`, data: { invoice } });
@@ -482,7 +482,7 @@ export const createBulkInvoices = asyncHandler(async (req, res) => {
   } }));
   const result = await FeeInvoice.bulkWrite(ops);
   const insertedIds = Object.values(result.upsertedIds || {}).map((item) => item?._id || item);
-  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id, { announce: true });
   const created = result.upsertedCount || 0;
   res.status(201).json({ success: true, message: created ? `${created} invoice(s) created for ${students.length} student(s)${students.length > created ? `; ${students.length - created} already existed` : ''}.` : `Nothing new to create: all ${students.length} invoice(s) already exist.`, data: { created, existing: students.length - created, students: students.length } });
 });
@@ -568,7 +568,7 @@ export const generateTransportInvoices = asyncHandler(async (req, res) => {
     update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: fee, ...(dueDate ? { dueDate } : {}), createdBy: req.user._id } }, upsert: true } })));
   const created = r.upsertedCount || 0;
   const insertedIds = Object.values(r.upsertedIds || {}).map((item) => item?._id || item);
-  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id);
+  if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id, { announce: true });
   res.json({ success: true, message: created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`, data: { created, existing: students.length - created, students: students.length } });
 });
 

@@ -79,6 +79,19 @@ async function signIn() {
   return cached.token;
 }
 
+// Sheet 24 Dec (mobile #12): a branded notification instead of a plain grey one — the app's "School notices" channel
+// (pop-up + sound), the school-blue accent, the app's notification icon, a category mark in the title, and long text that expands.
+const STYLE = {
+  HOMEWORK: ['📚', '#2563EB'], FEE_DUE: ['💳', '#D97706'], FEE_INVOICE: ['💳', '#D97706'], FEE_PAYMENT: ['💳', '#059669'],
+  RESULTS: ['🏆', '#7C3AED'], MARKS: ['🏆', '#7C3AED'], LEAVE_DECISION: ['📝', '#0EA5E9'], LEAVE_REQUEST: ['📝', '#0EA5E9'], MEETING: ['📅', '#0891B2'],
+  CHAT: ['💬', '#16A34A'], TIMETABLE_REMINDER: ['⏰', '#2563EB'], EXTRA_SESSION_REMINDER: ['⏰', '#2563EB'], GATE_PASS_DECISION: ['🚪', '#0EA5E9'],
+  FEEDBACK: ['⭐', '#F59E0B'], PASSWORD_RESET: ['🔑', '#475569'], NOTICE: ['📢', '#1447E6'],
+};
+export function styled(title, source) {
+  const [mark, color] = STYLE[source] || STYLE.NOTICE;
+  const t = String(title || '').trim();
+  return { title: /^\p{Extended_Pictographic}/u.test(t) ? t : `${mark} ${t}`, color };
+}
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
 /** Sends one message to every phone of these users. Returns { sent, failed, devices }. Never throws. */
@@ -92,6 +105,7 @@ export async function sendToUsers(userIds, { title, body = '', data = {} }) {
   try { auth = await accessToken(); } catch (e) { console.error('[push]', e.message); return { sent: 0, failed: tokens.length, devices: tokens.length, configured: true, error: e.message }; }
   const url = `https://fcm.googleapis.com/v1/projects/${account().projectId}/messages:send`;
   const strData = Object.fromEntries(Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
+  const look = styled(title, strData.source);
   let sent = 0, failed = 0, lastError = '';
   const stale = [];
   // Firebase HTTP v1 sends one phone per call: send 10 at a time.
@@ -101,8 +115,11 @@ export async function sendToUsers(userIds, { title, body = '', data = {} }) {
         const r = await fetch(url, {
           method: 'POST', headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json' },
           body: JSON.stringify({ message: {
-            token, notification: { title: clip(title, 90), body: clip(body, 240) }, data: strData,
-            android: { priority: 'high', notification: { sound: 'default', default_vibrate_timings: true } },
+            token, notification: { title: clip(look.title, 90), body: clip(body, 240) }, data: strData,
+            android: { priority: 'high', notification: {
+              channel_id: 'school', icon: 'ic_stat_school', color: look.color, sound: 'default', default_vibrate_timings: true,
+              notification_priority: 'PRIORITY_HIGH', visibility: 'PUBLIC', ...(strData.notificationId ? { tag: strData.notificationId } : {}),
+            } },
           } }),
         });
         if (r.ok) { sent++; return; }
@@ -147,7 +164,7 @@ function screenFor(n) {
     case 'HOMEWORK': return '/m/homework';
     case 'MEETING': return '/m/meetings';
     case 'LEAVE_DECISION': return '/m/leaves';
-    case 'FEE_PAYMENT': case 'FEE_DUE': return '/m/fee-invoices';
+    case 'FEE_PAYMENT': case 'FEE_DUE': case 'FEE_INVOICE': return '/m/fee-invoices';
     case 'RESULTS': return '/exams/results';
     default: return `/m/notifications/${n._id}`;
   }

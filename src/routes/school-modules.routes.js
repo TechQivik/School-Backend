@@ -31,7 +31,7 @@ import * as RCD from '../modules/reportcard.controller.js';
 import * as FV from '../controllers/family-view.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
-import { scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
+import { removeInvoiceNotifications, scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
 import { isSchoolAdminRole } from '../utils/roles.js';
 import Module from '../models/Module.js';
@@ -416,10 +416,23 @@ async function homeworkBeforeUpdate(req, patch, existing) {
   const { assignedTeacherId } = await validateHomeworkTeacher(req, merged, existing.branchId);
   return { ...patch, assignedTeacherId };
 }
+/** Subject and assigned-teacher names on homework, so parents / students see them (they cannot read the Subjects or Staff lists). */
+async function homeworkNames(req, items) {
+  const subjectIds = [...new Set(items.map((h) => h.subjectId).filter(Boolean).map(String))];
+  const teacherIds = [...new Set(items.map((h) => h.assignedTeacherId).filter(Boolean).map(String))];
+  const [subjects, teachers] = await Promise.all([
+    subjectIds.length ? A.Subject.find({ schoolId: req.user.schoolId, _id: { $in: subjectIds } }).select('name').lean() : [],
+    teacherIds.length ? A.Teacher.find({ schoolId: req.user.schoolId, _id: { $in: teacherIds } }).select('name').lean() : [],
+  ]);
+  const sn = new Map(subjects.map((x) => [String(x._id), x.name])), tn = new Map(teachers.map((x) => [String(x._id), x.name]));
+  return items.map((h) => ({ ...h, subjectName: sn.get(String(h.subjectId)) || '', assignedTeacherName: tn.get(String(h.assignedTeacherId)) || '' }));
+}
 async function syncHomeworkNotification(req, homework) {
   const title = `Homework: ${homework.title}`;
   const due = homework.dueDate ? ` Due ${new Date(homework.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}.` : '';
-  const values = { schoolId: homework.schoolId, branchId: homework.branchId, title, body: `New homework "${homework.title}" is available.${due}`, audience: 'CLASS', classId: homework.classId, source: 'HOMEWORK', createdBy: homework.createdBy || req.user._id, fromDate: todayStart(), toDate: null };
+  const [named] = await homeworkNames(req, [homework.toObject ? homework.toObject() : homework]);
+  const who = [named.subjectName, named.assignedTeacherName ? `by ${named.assignedTeacherName}` : ''].filter(Boolean).join(' · ');
+  const values = { schoolId: homework.schoolId, branchId: homework.branchId, title, body: `${who ? who + ' – ' : ''}New homework "${homework.title}" is available.${due}`, audience: 'CLASS', classId: homework.classId, source: 'HOMEWORK', createdBy: homework.createdBy || req.user._id, fromDate: todayStart(), toDate: null };
   const existing = homework.notificationId && await O.Notification.findOne({ _id: homework.notificationId, schoolId: homework.schoolId }).select('_id').lean();
   if (existing) {
     await O.Notification.updateOne({ _id: homework.notificationId, schoolId: homework.schoolId }, { $set: { ...values, readBy: [] } });
@@ -989,8 +1002,9 @@ async function invoiceBeforeCreate(req, data) {
 }
 async function invoiceAfterCreate(req, invoice) {
   const row = invoice.toObject ? invoice.toObject() : invoice;
-  await scheduleFeeDueNotifications([row], req.user._id);
+  await scheduleFeeDueNotifications([row], req.user._id, { announce: true });
 }
+const invoiceAfterDelete = async (_req, invoice) => removeInvoiceNotifications(invoice.toObject ? invoice.toObject() : invoice);
 async function invoiceAfterUpdate(req, invoice) {
   const row = invoice.toObject ? invoice.toObject() : invoice;
   await scheduleFeeDueNotifications([row], req.user._id);
@@ -1518,13 +1532,13 @@ const defs = [
     decorateItems: decorateParents, readExtra: parentReadExtra,
   }],
   ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status', 'enrollAdmissionNo', 'enrollClassId'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate, afterDelete: admissionAfterDelete }],
-  ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
+  ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], decorateItems: homeworkNames, beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'fromTime', 'toTime', 'durationHours', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT', 'STUDENT'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['reason', 'applicantName'], searchExtra: leaveSearchExtra, beforeCreate: leaveBeforeCreate, beforeUpdate: leaveBeforeUpdate, beforeDelete: leaveBeforeDelete, afterCreate: leaveAfterCreate, readExtra: leaveReadExtra }],
   ['exams', O.Exam, 'EXAMS', f('name', 'classId', 'classIds', 'academicYearId', 'term', 'startDate', 'endDate', 'schedule'), { readRoles: ALL, beforeCreate: examBeforeCreate, beforeUpdate: examBeforeUpdate, beforeDelete: examBeforeDelete, decorateItems: examsForViewer }],
   ['fee-structures', O.FeeStructure, 'FEES', f('name', 'classId', 'classIds', 'academicYearId', 'components'), { beforeCreate: feeStructureBeforeCreate, beforeUpdate: feeStructureBeforeUpdate }],
   ['fee-invoices', O.FeeInvoice, 'FEES', f('studentId', 'title', 'amount', 'discount', 'dueDate', 'classId', 'category'), {
-    readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate, afterCreate: invoiceAfterCreate, afterUpdate: invoiceAfterUpdate,
+    readRoles: ALL, searchFields: ['title'], beforeCreate: invoiceBeforeCreate, afterCreate: invoiceAfterCreate, afterUpdate: invoiceAfterUpdate, afterDelete: invoiceAfterDelete,
     searchExtra: async (req, regex) => {
       const students = await A.Student.find({
         ...await readFilter(req, 'students'),
