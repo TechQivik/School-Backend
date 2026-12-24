@@ -60,7 +60,11 @@ export const schoolOverview = asyncHandler(async (req, res) => {
     FeeInvoice.aggregate([{ $match: base }, { $group: { _id: null, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' } } }]),
     FeeInvoice.aggregate([{ $match: { ...base, classId: { $ne: null } } }, { $group: { _id: { classId: '$classId', category: '$category' }, billed: { $sum: { $subtract: ['$amount', '$discount'] } }, collected: { $sum: '$paid' }, invoices: { $sum: 1 } } }, { $sort: { '_id.classId': 1, '_id.category': 1 } }]),
     Feedback.aggregate([{ $match: base }, { $group: { _id: '$classId', count: { $sum: 1 }, averageRating: { $avg: '$rating' }, open: { $sum: { $cond: [{ $eq: ['$status', 'OPEN'] }, 1, 0] } } } }]),
-    Feedback.aggregate([{ $match: base }, { $group: { _id: '$category', count: { $sum: 1 }, averageRating: { $avg: '$rating' }, open: { $sum: { $cond: [{ $eq: ['$status', 'OPEN'] }, 1, 0] } } } }, { $sort: { count: -1, _id: 1 } }]),
+    // per category: feedback that rates several categories counts once in each of them, with that category's own stars
+    Feedback.aggregate([{ $match: base },
+      { $project: { status: 1, parts: { $cond: [{ $gt: [{ $size: { $ifNull: ['$ratings', []] } }, 0] }, '$ratings', [{ category: '$category', rating: '$rating' }]] } } },
+      { $unwind: '$parts' },
+      { $group: { _id: '$parts.category', count: { $sum: 1 }, averageRating: { $avg: '$parts.rating' }, open: { $sum: { $cond: [{ $eq: ['$status', 'OPEN'] }, 1, 0] } } } }, { $sort: { count: -1, _id: 1 } }]),
     Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: from30 } } }, { $unwind: '$records' }, groupTotals(null)]),
     Admission.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
     Mark.aggregate([
@@ -282,6 +286,14 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
       Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: week, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals({ $dateToString: { format: '%Y-%m-%d', date: '$date' } })]),
     ]);
   }
+  // Sheet 24 Dec #58: staff attendance today (and last 7 days) next to the students' figures
+  if (has('STAFF_ATTENDANCE')) {
+    jobs.staffAttendance = Promise.all([
+      Attendance.aggregate([{ $match: { ...base, type: 'STAFF', date: { $gte: today, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals(null)]),
+      Teacher.countDocuments({ ...base, employmentStatus: { $ne: 'RELIEVED' } }),
+      Attendance.aggregate([{ $match: { ...base, type: 'STAFF', date: { $gte: week, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals({ $dateToString: { format: '%Y-%m-%d', date: '$date' } })]),
+    ]);
+  }
   if (has('FEES')) {
     const six = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
     jobs.fees = Promise.all([
@@ -312,6 +324,15 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
     out.attendance = {
       // present / absent = whole-day; partial = present in only one of forenoon / afternoon; percentage counts both sessions
       today: { marked: t.n, present: t.full, absent: t.none, partial: t.n - t.full - t.none, classesMarked: markedClasses.length, classes: classCount, percentage: sessionPct(t) },
+      last7Days: days.map((d) => ({ date: d, percentage: sessionPct(weekRows.find((x) => x._id === d)) })),
+    };
+  }
+  if (r.staffAttendance) {
+    const [todayRows, staffCount, weekRows] = r.staffAttendance;
+    const t = todayRows[0] || { n: 0, sessions: 0, full: 0, none: 0 };
+    const days = Array.from({ length: 7 }, (_, i) => new Date(+week + i * 86400000).toISOString().slice(0, 10));
+    out.staffAttendance = {
+      today: { marked: t.n, present: t.full, absent: t.none, partial: t.n - t.full - t.none, staff: staffCount, percentage: sessionPct(t) },
       last7Days: days.map((d) => ({ date: d, percentage: sessionPct(weekRows.find((x) => x._id === d)) })),
     };
   }

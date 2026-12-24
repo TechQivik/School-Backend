@@ -15,6 +15,8 @@ const has = (v) => v !== undefined && v !== null && String(v).trim() !== '';
 const day = (v) => (has(v) ? new Date(v) : null);
 const bad = (msg) => { throw new HttpError(400, msg); };
 const clash = (msg) => { throw new HttpError(409, msg); };
+// academic years: same branch, or a school-wide year (saved without a branch)
+const yearBranch = (d) => (has(d.branchId) ? { $or: [{ branchId: d.branchId }, { branchId: null }] } : {});
 const phoneOk = (v) => PHONE.test(String(v).replace(/[\s-]/g, '').replace(/^\+91/, '+91'));
 const num = (v) => Number(v);
 
@@ -61,8 +63,14 @@ const RULES = {
   },
   parents: async (_M, _r, d) => { checkPhone(d.phone, 'Phone'); checkEmail(d.email); },
   admissions: async (_M, _r, d) => { checkPhone(d.phone, 'Phone'); if (day(d.dob) && day(d.dob) > new Date()) bad('Date of birth cannot be in the future.'); },
-  'academic-years': async (_M, _r, d) => {
+  'academic-years': async (Model, req, d, id) => {
     if (day(d.startDate) && day(d.endDate) && day(d.endDate) <= day(d.startDate)) bad('End date must be after the start date.');
+    if (day(d.startDate) && day(d.endDate)) {   // the same From and To dates cannot be added twice
+      const utc0 = (x) => { const t = new Date(x); t.setUTCHours(0, 0, 0, 0); return t; }, s = utc0(day(d.startDate)), e = utc0(day(d.endDate)), next = (x) => new Date(x.getTime() + 864e5);
+      const other = await exists(Model, req, { startDate: { $gte: s, $lt: next(s) }, endDate: { $gte: e, $lt: next(e) }, ...yearBranch(d) }, id);
+      if (other) clash(`An academic year with these dates already exists (${other.name || 'same From and To dates'}).`);
+    }
+    if (has(d.name) && await exists(Model, req, { name: ci(d.name), ...yearBranch(d) }, id)) clash(`Academic year ${String(d.name).trim()} already exists.`);
   },
   classes: async (Model, req, d, id) => {
     checkMin(d.capacity, 1, 'Capacity');
@@ -115,7 +123,10 @@ const RULES = {
     }
   },
   'transport-routes': async (_M, _r, d) => { checkPhone(d.driverPhone, 'Driver phone'); checkMin(d.monthlyFee, 0, 'Monthly fee'); },
-  inventory: async (_M, _r, d) => { checkMin(d.quantity, 0, 'Quantity'); checkMin(d.minStock, 0, 'Min stock'); },
+  inventory: async (Model, req, d, id) => {
+    checkMin(d.quantity, 0, 'Quantity'); checkMin(d.minStock, 0, 'Min stock');
+    if (has(d.name) && await exists(Model, req, { name: ci(d.name), branchId: d.branchId }, id)) clash(`Item ${String(d.name).trim()} already exists in inventory. Update its quantity instead.`);
+  },
   payroll: async (_M, _r, d) => { checkMin(d.allowances, 0, 'Allowances'); checkMin(d.deductions, 0, 'Deductions'); },
   meetings: async (_M, _r, d) => { if (has(d.link) && !/^https?:\/\/\S+$/i.test(String(d.link).trim())) bad('Meeting link must start with http:// or https://'); },
 };

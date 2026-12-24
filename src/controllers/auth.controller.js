@@ -58,7 +58,11 @@ async function loginByRole(req, res, role) {
   res.json({ success: true, data: { user: await publicUser(user), ...(isMobile ? { token } : {}) } });
 }
 export const superAdminLogin = asyncHandler((req, res) => loginByRole(req, res, 'SUPER_ADMIN'));
-export const schoolAdminLogin = asyncHandler((req, res) => loginByRole(req, res, ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']));
+// The mobile app has one login screen for every school user, so there it also signs in the Principal and Correspondent
+// (the website keeps its own /principal/login and /correspondent/login pages).
+export const schoolAdminLogin = asyncHandler((req, res) => loginByRole(req, res, req.get('x-client') === 'mobile'
+  ? ['SCHOOL_ADMIN', 'PRINCIPAL', 'CORRESPONDENT', 'TEACHER', 'PARENT', 'STUDENT']
+  : ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT']));
 export const principalLogin = asyncHandler((req, res) => loginByRole(req, res, 'PRINCIPAL'));
 export const correspondentLogin = asyncHandler((req, res) => loginByRole(req, res, 'CORRESPONDENT'));
 export const me = asyncHandler(async (req, res) => { await assertSchoolAccess(req.user); res.json({ success: true, data: { user: await publicUser(req.user) } }); });

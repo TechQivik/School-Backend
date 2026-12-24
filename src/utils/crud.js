@@ -3,7 +3,7 @@ import { asyncHandler } from './asyncHandler.js';
 import { validateRecord } from './validation.js';
 import HttpError from './httpError.js';
 import { requireModule, branchFilter } from '../middleware/tenant.middleware.js';
-import { gate, registerDefaults } from './permissions.js';
+import { anyGate, gate, registerDefaults } from './permissions.js';
 import { familyFilter, isFamily, loadFamily } from './family.js';
 import { normalizeText } from './normalize.js';
 import { isSchoolAdminRole } from './roles.js';
@@ -24,13 +24,15 @@ export async function readFilter(req, path) {
 //   afterCreate   async (req, doc) — side effects after a record is saved (e.g. send a notification)
 //   beforeUpdate  async (req, data, existing) => data — validate / recalculate before a PATCH is saved
 //   readExtra     async (req) => mongo filter | null — extra read restriction (e.g. notification dates)
-export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, deleteRoles = ['SCHOOL_ADMIN'], fields, searchFields = ['name'], searchExtra, decorateItems, beforeCreate, afterCreate, beforeUpdate, afterUpdate, beforeDelete, afterDelete, readExtra }) {
+export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN'], readRoles = ['SCHOOL_ADMIN', 'TEACHER'], updateRoles, deleteRoles = ['SCHOOL_ADMIN'], fields, searchFields = ['name'], searchExtra, decorateItems, viewAlso, beforeCreate, afterCreate, beforeUpdate, afterUpdate, beforeDelete, afterDelete, readExtra }) {
   const r = Router();
   registerDefaults(moduleKey, { readRoles, createRoles: writeRoles, editRoles: updateRoles || writeRoles, deleteRoles });
   r.use(requireModule(moduleKey));
   const pick = (b) => Object.fromEntries(Object.entries(b || {}).filter(([k]) => fields.includes(k) && k !== 'branchId').map(([k, v]) => [k, normalizeText(k, v)]));
 
-  r.get('/', gate('view', readRoles, moduleKey), asyncHandler(async (req, res) => {
+  // viewAlso: another module whose View also allows reading this list (Classes are a dropdown on many Students screens)
+  const viewGate = viewAlso ? anyGate(gate('view', readRoles, moduleKey), gate('view', readRoles, viewAlso)) : gate('view', readRoles, moduleKey);
+  r.get('/', viewGate, asyncHandler(async (req, res) => {
     const { q, page = 1, limit = 20, ...rest } = req.query;
     const base = await readFilter(req, path);
     const parts = [base];
@@ -64,7 +66,7 @@ export function crudRouter({ Model, moduleKey, path, writeRoles = ['SCHOOL_ADMIN
     if (afterCreate) await afterCreate(req, doc);
     res.status(201).json({ success: true, data: { item: doc } });
   }));
-  r.get('/:id', gate('view', readRoles, moduleKey), asyncHandler(async (req, res) => {
+  r.get('/:id', viewGate, asyncHandler(async (req, res) => {
     const extraRead = readExtra ? await readExtra(req) : null;
     const doc = await Model.findOne({ $and: [{ _id: req.params.id }, await readFilter(req, path), ...(extraRead ? [extraRead] : [])] }).lean();
     if (!doc) throw new HttpError(404, 'Not found.');

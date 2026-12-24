@@ -32,7 +32,11 @@ export const bulkGenerate = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'Choose a class.');
   const cls = await ClassRoom.findOne({ _id: classId, ...branchFilter(req) }).lean();
   if (!cls) throw new HttpError(404, 'Class not found.');
-  const students = await Student.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, status: 'ACTIVE' }).sort({ name: 1 }).select('_id').lean();
+  // studentIds (optional): only these students of the class (sheet 24 Dec #55); empty = the whole class
+  const picked = Array.isArray(req.body?.studentIds) ? [...new Set(req.body.studentIds.map(String))] : [];
+  if (picked.some((id) => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose valid students.');
+  const students = await Student.find({ schoolId: req.user.schoolId, branchId: cls.branchId, classId, status: 'ACTIVE', ...(picked.length ? { _id: { $in: picked } } : {}) }).sort({ name: 1 }).select('_id').lean();
+  if (picked.length && students.length !== picked.length) throw new HttpError(400, 'Every selected student must be an active student of this class.');
   if (!students.length) throw new HttpError(400, 'There are no active students in this class.');
   const have = new Set((await Certificate.find({ schoolId: req.user.schoolId, type, studentId: { $in: students.map((s) => s._id) } }).select('studentId').lean()).map((c) => String(c.studentId)));
   const todo = students.filter((s) => !have.has(String(s._id)));

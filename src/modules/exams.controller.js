@@ -175,7 +175,7 @@ export const marksSheet = asyncHandler(async (req, res) => {
   if (!visibleSchedule.length) throw new HttpError(403, 'No subjects in this exam are assigned to you.');
   const subjectId = req.query.subjectId || visibleSchedule[0]?.subjectId;
   const slot = visibleSchedule.find((s) => String(s.subjectId) === String(subjectId));
-  const students = slot ? rows.map((r) => { const s = r.subjects.find((x) => String(x.subjectId) === String(slot.subjectId)); return { studentId: r.studentId, name: r.name, rollNo: r.rollNo, marks: s.marks, absent: s.absent, saved: s.marks !== null || s.absent }; }) : [];
+  const students = slot ? rows.map((r) => { const s = r.subjects.find((x) => String(x.subjectId) === String(slot.subjectId)); return { studentId: r.studentId, name: r.name, rollNo: r.rollNo, admissionNo: r.admissionNo || '', marks: s.marks, absent: s.absent, saved: s.marks !== null || s.absent }; }) : [];
   res.json({ success: true, data: {
     exam: { _id: exam._id, name: exam.name, term: exam.term, published: !!exam.published, classId, className: className(cls), classes: await examClasses(exam, req), board: cls?.board },
     schedule: stats.subjects.filter((s) => visibleSchedule.some((x) => String(x.subjectId) === String(s.subjectId))).map((s) => ({ ...s, ...visibleSchedule.find((x) => String(x.subjectId) === String(s.subjectId)) })),
@@ -272,6 +272,9 @@ export const myResults = asyncHandler(async (req, res) => {
     const acknowledgement = acknowledgementByExam.get(String(exam._id));
     out.push({ examId: exam._id, name: exam.name, term: exam.term, startDate: exam.startDate,
       summary: r ? { total: r.total, max: r.max, percentage: r.percentage, grade: r.grade, result: r.result, rank: r.rank || null, outOf: stats.rankedCount } : null,
+      // marks per subject with the class average (parent app: subject bars)
+      subjects: r ? r.subjects.map((s) => { const st = stats.subjects.find((x) => String(x.subjectId) === String(s.subjectId)); return { subject: s.subject, marks: s.marks, maxMarks: s.maxMarks, absent: s.absent, grade: s.grade, pass: s.pass, classAverage: st?.average ?? null, highest: st?.highest ?? null }; }) : [],
+      classAverage: stats.classAverage,
       acknowledgement: acknowledgement ? { parentName: acknowledgement.parentName, acknowledgedAt: acknowledgement.acknowledgedAt, signatureType: acknowledgement.signatureType || null, signatureName: acknowledgement.signatureName || '', signatureImage: acknowledgement.signatureImage || '', signedAt: acknowledgement.signedAt || acknowledgement.acknowledgedAt } : null });
   }
   res.json({ success: true, data: { child: { _id: child._id, name: child.name }, exams: out } });
@@ -336,7 +339,8 @@ export const publishExam = asyncHandler(async (req, res) => {
     const notEntered = stats.subjects.filter((s) => s.entered < stats.students).map((s) => `${className(cls)}: ${s.subject}`);
     missing.push(...notEntered);
   }
-  if (missing.length && req.body?.force !== true) throw new HttpError(409, `Marks are missing in: ${missing.join(', ')}. Enter them first, or publish anyway.`);
+  // Sheet 24 Dec #44: results can be published only after every student's marks are entered (Absent counts as entered).
+  if (missing.length) throw new HttpError(409, `Enter all marks before publishing. Marks are missing in: ${missing.join(', ')}.`);
   const doc = await Exam.findOneAndUpdate({ _id: exam._id }, { published: true }, { new: true });
   const rows = classResults.flatMap(({ classId, rows: results, rankedCount }) => results.map((row) => ({ classId, row, rankedCount }))).filter(({ row }) => row.entered > 0);
   const students = await Student.find({ schoolId: exam.schoolId, _id: { $in: rows.map(({ row }) => row.studentId) } }).select('parentIds userId').lean();

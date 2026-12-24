@@ -6,6 +6,9 @@ export const Attendance = tenantModel('Attendance', {
   classId: oid('ClassRoom'),
   // forenoon / afternoon are PRESENT or ABSENT; status is derived (PRESENT = both, ABSENT = neither, PARTIAL = one). LATE / HALF_DAY / LEAVE are legacy.
   records: [{ personId: { type: Object, required: true }, forenoon: { type: String, enum: ['PRESENT', 'ABSENT'] }, afternoon: { type: String, enum: ['PRESENT', 'ABSENT'] }, status: { type: String, enum: ['PRESENT', 'ABSENT', 'PARTIAL', 'LATE', 'HALF_DAY', 'LEAVE'], required: true }, remark: String, _id: false }],
+  updatedBy: oid('User'),
+  // who saved the sheet and when; each edit lists the people whose attendance changed (last 50 saves kept)
+  history: [{ at: Date, byId: oid('User'), byName: String, action: { type: String, enum: ['CREATED', 'UPDATED'] }, changes: [{ personId: Object, name: String, from: String, to: String, _id: false }], _id: false }],
 }, [[{ schoolId: 1, branchId: 1, type: 1, date: 1, classId: 1 }, { unique: true }]]);
 
 export const Homework = tenantModel('Homework', {
@@ -59,7 +62,8 @@ export const TransportRoute = tenantModel('TransportRoute', {
 export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });
-export const Event = tenantModel('Event', { name: { type: String, required: true }, date: Date, description: String, gallery: [String] });
+// type HOLIDAY marks school holidays (shown on the parents' calendar and attendance); endDate for events that run several days.
+export const Event = tenantModel('Event', { name: { type: String, required: true }, type: { type: String, enum: ['EVENT', 'HOLIDAY'], default: 'EVENT' }, date: Date, endDate: Date, description: String, gallery: [String] });
 export const Certificate = tenantModel('Certificate', { studentId: oid('Student', { required: true }), type: { type: String, enum: ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'], required: true }, serialNo: String, issuedOn: { type: Date, default: Date.now }, remark: String, data: Object });
 export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), category: String, title: String, description: String, mediaUrls: [String], date: Date });
 export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS', 'TARGETED'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
@@ -73,10 +77,12 @@ export const Feedback = tenantModel('Feedback', {
   reporterRole: { type: String, enum: ['PARENT', 'STUDENT', 'TEACHER'], required: true },
   studentId: oid('Student'),
   classId: oid('ClassRoom'),
-  category: { type: String, enum: ['ACADEMIC', 'TEACHING', 'FACILITIES', 'TRANSPORT', 'OTHER'], required: true },
+  // GENERAL = one submission that rates several categories (see ratings); rating is then their average
+  category: { type: String, enum: ['ACADEMIC', 'TEACHING', 'FACILITIES', 'TRANSPORT', 'OTHER', 'GENERAL'], required: true },
   rating: { type: Number, min: 1, max: 5, required: true },
+  ratings: [{ category: { type: String, enum: ['ACADEMIC', 'TEACHING', 'FACILITIES', 'TRANSPORT', 'OTHER'] }, rating: { type: Number, min: 1, max: 5 }, remark: { type: String, trim: true, maxlength: 500 }, _id: false }],
   subject: { type: String, required: true, trim: true, maxlength: 120 },
-  message: { type: String, required: true, trim: true, maxlength: 2000 },
+  message: { type: String, trim: true, maxlength: 2000, default: '' },
   status: { type: String, enum: ['OPEN', 'REVIEWED', 'RESOLVED'], default: 'OPEN' },
   adminReply: { type: String, trim: true, maxlength: 2000 },
   reviewedBy: oid('User'),
@@ -102,7 +108,7 @@ export const Visitor = tenantModel('Visitor', {
   history: [{ action: String, at: Date, by: oid('User'), note: String, _id: false }],
 });
 export const GatePass = tenantModel('GatePass', {
-  studentId: oid('Student', { required: true }), reason: { type: String, required: true },
+  studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), reason: { type: String, required: true },
   requestedAt: { type: Date, default: Date.now }, status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
   decidedBy: oid('User'), decidedAt: Date, decisionNote: String, exitAt: Date, returnAt: Date,
 });
@@ -111,6 +117,7 @@ export const MaintenanceRequest = tenantModel('MaintenanceRequest', {
   description: { type: String, required: true }, assignedStaffId: oid('Teacher'),
   status: { type: String, enum: ['PENDING', 'IN_PROGRESS', 'COMPLETED'], default: 'PENDING' },
   resolutionNotes: String, completedAt: Date,
+  startDate: Date,   // the day the request was created (older requests: shown from createdAt)
   history: [{ status: String, at: Date, by: oid('User'), note: String, _id: false }],
 });
 

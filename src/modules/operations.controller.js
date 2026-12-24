@@ -7,6 +7,7 @@ import { buildInvoicePdf } from '../utils/invoicePdf.js';
 import { Pdf } from '../utils/pdf.js';
 import { validateRecord } from '../utils/validation.js';
 import { normalizeRecord, sessionsOf, statusOf } from '../utils/attendance.js';
+import { xlsxBuffer } from '../utils/xlsx.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
@@ -23,21 +24,45 @@ const day = (d) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x;
 const scopeBranch = (req) => (isSchoolAdminRole(req.user) ? req.body.branchId : req.user.branchId);
 
 // ---- Attendance: one document per (type, date, class) -> upsert makes re-marking idempotent
+export const STAFF_LOCK_DAYS = 30;
+const istToday = () => day(new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
+/** Staff attendance older than 30 days cannot be changed. */
+export const staffLocked = (date) => day(date).getTime() < istToday().getTime() - STAFF_LOCK_DAYS * 864e5;
+const STAFF_CATEGORIES = ['TEACHER', 'OFFICE_STAFF'];
+const staffCategoryFilter = (cat) => (cat === 'OFFICE_STAFF' ? { staffCategory: 'OFFICE_STAFF' } : cat === 'TEACHER' ? { staffCategory: { $ne: 'OFFICE_STAFF' } } : {});
+const sessionText = (rec) => { if (!rec) return 'Not marked'; const ss = sessionsOf(rec), st = statusOf(ss); return st === 'PARTIAL' ? (ss.fn ? 'Forenoon only' : 'Afternoon only') : st === 'PRESENT' ? 'Present' : 'Absent'; };
+
 export const markAttendance = asyncHandler(async (req, res) => {
   const { type, date, classId, records } = req.body || {};
   if (!['STUDENT', 'STAFF'].includes(type) || !date || !Array.isArray(records) || !records.length) throw new HttpError(400, 'type, date and records are required.');
   const branchId = scopeBranch(req); if (!branchId) throw new HttpError(400, 'branchId is required.');
   if (type === 'STUDENT' && !classId) throw new HttpError(400, 'classId is required for student attendance.');
+  if (type === 'STAFF' && staffLocked(date)) throw new HttpError(403, `Staff attendance older than ${STAFF_LOCK_DAYS} days is locked and cannot be changed.`);
   if (type === 'STUDENT' && req.user.role === 'TEACHER') {
     const classIds = await teacherClassIds(req);
     if (classIds !== null && !classIds.some((id) => String(id) === String(classId))) throw new HttpError(403, 'This class is not assigned to you.');
   }
-  const doc = await Attendance.findOneAndUpdate(
-    { schoolId: req.user.schoolId, branchId, type, date: day(date), classId: classId || null },
-    { $set: { records: records.map(normalizeRecord), createdBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  const key = { schoolId: req.user.schoolId, branchId, type, date: day(date), classId: classId || null };
+  const existing = await Attendance.findOne(key).lean();
+  const incoming = records.map(normalizeRecord);
+  // Staff sheets can be saved one category at a time: keep the saved marks of everyone not on this save.
+  const sent = new Set(incoming.map((r) => String(r.personId)));
+  const merged = type === 'STAFF' ? [...(existing?.records || []).filter((r) => !sent.has(String(r.personId))), ...incoming] : incoming;
+  const before = new Map((existing?.records || []).map((r) => [String(r.personId), r]));
+  const changed = incoming.filter((r) => sessionText(before.get(String(r.personId))) !== sessionText(r));
+  const PersonModel = type === 'STUDENT' ? Student : Teacher;
+  const names = new Map((await PersonModel.find({ schoolId: req.user.schoolId, _id: { $in: changed.map((r) => r.personId) } }).select('name').lean()).map((p) => [String(p._id), p.name]));
+  const set = { records: merged, updatedBy: req.user._id };
+  if (!existing || changed.length) {
+    const entry = { at: new Date(), byId: req.user._id, byName: req.user.name || '', action: existing ? 'UPDATED' : 'CREATED',
+      changes: existing ? changed.map((r) => ({ personId: r.personId, name: names.get(String(r.personId)) || '', from: sessionText(before.get(String(r.personId))), to: sessionText(r) })) : [] };
+    set.history = [...(existing?.history || []), entry].slice(-50);
+  }
+  if (!existing) set.createdBy = req.user._id;
+  const doc = await Attendance.findOneAndUpdate(key, { $set: set }, { upsert: true, new: true, setDefaultsOnInsert: true });
   res.json({ success: true, data: { attendance: doc } });
 });
-// GET /school/attendance?type=STUDENT&date=2026-12-10&classId=...   (STAFF: &branchId=... for the school admin)
+// GET /school/attendance?type=STUDENT&date=2026-12-10&classId=...   (STAFF: &branchId=... for the school admin, &staffCategory=TEACHER|OFFICE_STAFF)
 // Returns everyone who should be on the sheet together with the status already saved for that day (null = not marked yet).
 export const attendanceSheet = asyncHandler(async (req, res) => {
   const { type = 'STUDENT', date, classId } = req.query;
@@ -57,13 +82,19 @@ export const attendanceSheet = asyncHandler(async (req, res) => {
   } else {
     branchId = isSchoolAdminRole(req.user) ? req.query.branchId : req.user.branchId;
     if (!mongoose.isValidObjectId(branchId) || !(await Branch.exists({ _id: branchId, schoolId }))) throw new HttpError(400, 'A valid branch is required for staff attendance.');
-    people = (await Teacher.find({ schoolId, branchId }).sort({ name: 1 }).select('name staffId').lean()).map((p) => ({ personId: p._id, name: p.name, idNo: p.staffId }));
+    // Relieved staff are left out of the sheet
+    people = (await Teacher.find({ schoolId, branchId, employmentStatus: { $ne: 'RELIEVED' }, ...staffCategoryFilter(req.query.staffCategory) }).sort({ name: 1 }).select('name staffId staffCategory').lean())
+      .map((p) => ({ personId: p._id, name: p.name, idNo: p.staffId, staffCategory: p.staffCategory || 'TEACHER' }));
   }
   const doc = await Attendance.findOne({ schoolId, branchId, type, date: day(date), classId: type === 'STUDENT' ? classId : null }).lean();
   const saved = new Map((doc?.records || []).map((r) => [String(r.personId), r]));
-  res.json({ success: true, data: { date, type, classId: type === 'STUDENT' ? classId : null, branchId, marked: !!doc, people: people.map((p) => { const rec = saved.get(String(p.personId)); const ss = rec ? sessionsOf(rec) : null; return { ...p, forenoon: ss ? (ss.fn ? 'PRESENT' : 'ABSENT') : null, afternoon: ss ? (ss.an ? 'PRESENT' : 'ABSENT') : null, status: ss ? statusOf(ss) : null, remark: rec?.remark || '' }; }) } });
+  const marked = type === 'STAFF' ? !!doc && people.some((p) => saved.has(String(p.personId))) : !!doc;
+  res.json({ success: true, data: { date, type, classId: type === 'STUDENT' ? classId : null, branchId, marked,
+    locked: type === 'STAFF' && staffLocked(date), lockDays: STAFF_LOCK_DAYS,
+    createdAt: doc?.createdAt || null, updatedAt: doc?.updatedAt || null, history: [...(doc?.history || [])].reverse(),
+    people: people.map((p) => { const rec = saved.get(String(p.personId)); const ss = rec ? sessionsOf(rec) : null; return { ...p, forenoon: ss ? (ss.fn ? 'PRESENT' : 'ABSENT') : null, afternoon: ss ? (ss.an ? 'PRESENT' : 'ABSENT') : null, status: ss ? statusOf(ss) : null, remark: rec?.remark || '' }; }) } });
 });
-export const attendanceSummary = asyncHandler(async (req, res) => {
+async function summaryData(req) {
   const { from, to, type = 'STUDENT' } = req.query;
   const match = { ...branchFilter(req), type, date: { $gte: day(from || '1970-01-01'), $lte: day(to || Date.now()) } };
   if (req.query.classId) { if (!mongoose.isValidObjectId(req.query.classId)) throw new HttpError(400, 'Invalid classId.'); match.classId = new mongoose.Types.ObjectId(req.query.classId); }
@@ -84,10 +115,30 @@ export const attendanceSummary = asyncHandler(async (req, res) => {
     ? (await Student.find({ schoolId: req.user.schoolId, _id: { $in: personIds } }).select('name admissionNo').sort({ name: 1 }).lean())
       .map(student => ({ personId: student._id, name: student.name, idNo: student.admissionNo }))
     : type === 'STAFF'
-      ? (await Teacher.find({ schoolId: req.user.schoolId, _id: { $in: personIds } }).select('name staffId').sort({ name: 1 }).lean())
-        .map(teacher => ({ personId: teacher._id, name: teacher.name, idNo: teacher.staffId }))
+      ? (await Teacher.find({ schoolId: req.user.schoolId, _id: { $in: personIds }, ...staffCategoryFilter(req.query.staffCategory) }).select('name staffId staffCategory').sort({ name: 1 }).lean())
+        .map(teacher => ({ personId: teacher._id, name: teacher.name, idNo: teacher.staffId, staffCategory: teacher.staffCategory || 'TEACHER' }))
       : [];
-  res.json({ success: true, data: { summary: byPerson, takenBy, people } });
+  return { summary: byPerson, takenBy, people };
+}
+export const attendanceSummary = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await summaryData(req) });
+});
+// GET /school/attendance/summary.xlsx — the same summary as an Excel file
+export const attendanceSummaryXlsx = asyncHandler(async (req, res) => {
+  const type = req.query.type === 'STAFF' ? 'STAFF' : 'STUDENT';
+  const { from, to } = req.query;
+  if (!from || !to || Number.isNaN(new Date(from).getTime()) || Number.isNaN(new Date(to).getTime())) throw new HttpError(400, 'Choose a valid date range.');
+  if (type === 'STUDENT' && !mongoose.isValidObjectId(req.query.classId)) throw new HttpError(400, 'Choose a class before downloading the report.');
+  const { summary, people } = await summaryData({ ...req, query: { ...req.query, type }, user: req.user });
+  let title = 'Staff attendance';
+  if (type === 'STUDENT') { const cls = await ClassRoom.findOne({ _id: req.query.classId, ...branchFilter(req) }).select('name section').lean(); if (!cls) throw new HttpError(404, 'Class not found.'); title = `${cls.name}${cls.section ? ' ' + cls.section : ''} attendance`; }
+  const rows = [[type === 'STUDENT' ? 'Admission no' : 'Staff ID', 'Name', ...(type === 'STAFF' ? ['Category'] : []), 'Present days', 'Absent days', 'One session', 'Forenoon present', 'Afternoon present', 'Days marked', 'Attendance %']];
+  for (const p of people) { const s = summary[String(p.personId)] || {}; rows.push([p.idNo || '', p.name || '', ...(type === 'STAFF' ? [p.staffCategory === 'OFFICE_STAFF' ? 'Office staff' : 'Teaching staff'] : []), s.PRESENT || 0, s.ABSENT || 0, s.PARTIAL || 0, s.FORENOON_PRESENT || 0, s.AFTERNOON_PRESENT || 0, s.total || 0, s.total ? s.percentage : '']); }
+  rows.push([], [`${title}: ${String(from).slice(0, 10)} to ${String(to).slice(0, 10)}`]);
+  const file = `${title.replace(/[^\w-]+/g, '-').toLowerCase()}-${String(from).slice(0, 10)}-to-${String(to).slice(0, 10)}.xlsx`;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${file}"`);
+  res.send(xlsxBuffer(rows, 'Summary'));
 });
 
 export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
@@ -122,32 +173,36 @@ export const attendanceSummaryPdf = asyncHandler(async (req, res) => {
   const pdf = new Pdf();
   const className = `${cls.name}${cls.section ? ` ${cls.section}` : ''}`;
   const dateLabel = value => new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  let y = 116;
+  // Layout (sheet 24 Dec #35): a shaded heading band with its own row, then data rows below it, so the heading never overlaps the first student.
+  const COL = { present: 318, absent: 370, partial: 422, marked: 478, pct: 559 };
+  const TOP = 146, ROW = 22, BOTTOM = 800;
+  let y = TOP;
   const header = () => {
     pdf.text(36, 44, 'STUDENT ATTENDANCE SUMMARY', { size: 15, bold: true, color: [20, 71, 230] });
     pdf.text(36, 66, `Class: ${className}`, { size: 11, bold: true });
     pdf.text(36, 84, `Period: ${dateLabel(start)} to ${dateLabel(end)}`, { size: 10, color: [71, 85, 105] });
-    pdf.line(36, 98, 559, 98, [210, 219, 232]);
-    pdf.text(36, 110, 'Student', { size: 9, bold: true });
-    pdf.text(330, 110, 'Present', { size: 9, bold: true, align: 'center' });
-    pdf.text(380, 110, 'Absent', { size: 9, bold: true, align: 'center' });
-    pdf.text(430, 110, 'Partial', { size: 9, bold: true, align: 'center' });
-    pdf.text(480, 110, 'Marked', { size: 9, bold: true, align: 'center' });
-    pdf.text(559, 110, 'Attendance %', { size: 9, bold: true, align: 'right' });
+    pdf.rect(36, 104, 523, 24, { fill: [238, 243, 251] });
+    pdf.text(44, 120, 'Student (admission no)', { size: 9, bold: true });
+    pdf.text(COL.present, 120, 'Present', { size: 9, bold: true, align: 'center' });
+    pdf.text(COL.absent, 120, 'Absent', { size: 9, bold: true, align: 'center' });
+    pdf.text(COL.partial, 120, 'Partial', { size: 9, bold: true, align: 'center' });
+    pdf.text(COL.marked, 120, 'Days', { size: 9, bold: true, align: 'center' });
+    pdf.text(COL.pct - 6, 120, 'Attendance', { size: 9, bold: true, align: 'right' });
   };
   header();
   for (const student of students) {
-    if (y > 790) { pdf.addPage(); y = 56; header(); y = 116; }
+    if (y > BOTTOM) { pdf.addPage(); header(); y = TOP; }
     const count = totals.get(String(student._id)) || { PRESENT: 0, ABSENT: 0, PARTIAL: 0, FORENOON_PRESENT: 0, AFTERNOON_PRESENT: 0, total: 0 };
     const percentage = count.total ? `${(((count.FORENOON_PRESENT + count.AFTERNOON_PRESENT) / (2 * count.total)) * 100).toFixed(1)}%` : '—';
-    pdf.text(36, y, `${student.name}${student.admissionNo ? ` (${student.admissionNo})` : ''}`.slice(0, 60), { size: 9 });
-    pdf.text(330, y, count.PRESENT, { size: 9, align: 'center' });
-    pdf.text(380, y, count.ABSENT, { size: 9, align: 'center' });
-    pdf.text(430, y, count.PARTIAL, { size: 9, align: 'center' });
-    pdf.text(480, y, count.total, { size: 9, align: 'center' });
-    pdf.text(559, y, percentage, { size: 9, align: 'right' });
-    pdf.line(36, y + 7, 559, y + 7, [235, 239, 245]);
-    y += 22;
+    const label = `${student.name}${student.admissionNo ? ` (${student.admissionNo})` : ''}`;
+    pdf.text(44, y, label.length > 48 ? label.slice(0, 47) + '…' : label, { size: 9 });
+    pdf.text(COL.present, y, count.PRESENT, { size: 9, align: 'center' });
+    pdf.text(COL.absent, y, count.ABSENT, { size: 9, align: 'center' });
+    pdf.text(COL.partial, y, count.PARTIAL, { size: 9, align: 'center' });
+    pdf.text(COL.marked, y, count.total, { size: 9, align: 'center' });
+    pdf.text(COL.pct - 6, y, percentage, { size: 9, align: 'right' });
+    pdf.line(36, y + 8, 559, y + 8, [235, 239, 245]);
+    y += ROW;
   }
   const safeClass = className.replace(/[^a-z0-9-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
   res.setHeader('Content-Type', 'application/pdf');
@@ -233,19 +288,30 @@ export const signHomework = asyncHandler(async (req, res) => {
 });
 
 // ---- Admission -> Student (offline and online admissions share this flow)
+/**
+ * Creates the student for an admission (Enroll button, or status changed to Enrolled on the edit form).
+ * Rejected / not-approved applications never reach the Student module. Returns the new student.
+ */
+export async function studentFromAdmission(req, adm, { admissionNo, classId }) {
+  if (!String(admissionNo || '').trim() || !classId) throw new HttpError(400, 'To enroll, enter the admission number and choose the class.');
+  if (adm.studentId && await Student.exists({ _id: adm.studentId, schoolId: adm.schoolId })) throw new HttpError(409, 'This applicant is already enrolled as a student.');
+  if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'Choose a valid class.');
+  const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
+  if (!cls) throw new HttpError(404, 'Class not found in this branch.');
+  if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
+  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
+  const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo: String(admissionNo).trim(), name: adm.applicantName, dob: adm.dob, classId,
+    photoUrl: adm.photoUrl, parentName: adm.parentName, parentOccupation: adm.parentOccupation, guardianName: adm.guardianName, parentPhone: adm.phone, status: 'ACTIVE', createdBy: req.user._id });
+  await syncStudentParent(student);
+  return student;
+}
 export const enrollAdmission = asyncHandler(async (req, res) => {
   const { admissionNo, classId } = req.body || {};
   if (!admissionNo || !classId) throw new HttpError(400, 'admissionNo and classId are required.');
   const adm = await Admission.findOne({ _id: req.params.id, ...branchFilter(req) });
   if (!adm) throw new HttpError(404, 'Admission not found.');
   if (adm.status !== 'APPROVED') throw new HttpError(409, 'Only APPROVED admissions can be enrolled.');
-  const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
-  if (!cls) throw new HttpError(404, 'Class not found in this branch.');
-  if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
-  await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
-  const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo, name: adm.applicantName, dob: adm.dob, classId,
-    photoUrl: adm.photoUrl, parentName: adm.parentName, parentOccupation: adm.parentOccupation, guardianName: adm.guardianName, parentPhone: adm.phone, createdBy: req.user._id });
-  await syncStudentParent(student);
+  const student = await studentFromAdmission(req, adm, { admissionNo, classId });
   adm.status = 'ENROLLED'; adm.studentId = student._id; await adm.save();
   res.status(201).json({ success: true, data: { student } });
 });

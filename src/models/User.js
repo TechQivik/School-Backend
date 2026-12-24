@@ -11,6 +11,9 @@ const userSchema = new mongoose.Schema({
   classIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ClassRoom' }],
   isActive: { type: Boolean, default: true },
   lastLoginAt: { type: Date, default: null },
+  // forgot password: hash of the one-time reset token and its expiry (the token itself is only in the e-mail)
+  resetTokenHash: { type: String, select: false, index: true },
+  resetTokenExpires: { type: Date, select: false },
 }, { timestamps: true });
 
 userSchema.pre('save', async function () {

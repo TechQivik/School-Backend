@@ -43,7 +43,9 @@ export const clearPermissionCache = () => { cache.clear(); };
 // Per-teacher rows for the school's current academic year: module -> Set(actions). Empty map = no personal setting.
 export async function userOverrides(userId, schoolId) {
   const map = new Map();
-  const year = await AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
+  // the current academic year; if none is marked current, the year whose dates cover today (sheet 24 Dec #52)
+  let year = await AcademicYear.findOne({ schoolId, isCurrent: true }).select('_id').lean();
+  if (!year) { const now = new Date(); year = await AcademicYear.findOne({ schoolId, startDate: { $lte: now }, endDate: { $gte: now } }).select('_id').lean(); }
   if (year) for (const r of await UserPermission.find({ userId, academicYearId: year._id }).lean()) map.set(r.moduleKey, new Set(r.actions));
   inherit(map);
   return map;
@@ -126,4 +128,14 @@ export const gate = (action, roles, moduleKey) => async (req, _res, next) => {
     }
     return allowed ? next() : next(new HttpError(403, 'You do not have permission to perform this action.'));
   } catch (e) { return next(e); }
+};
+
+/** Allowed when ANY of the gates allows it (e.g. class lists: the Classes page, or screens that only need a class dropdown). */
+export const anyGate = (...gates) => async (req, res, next) => {
+  let lastErr = null;
+  for (const g of gates) {
+    const passed = await new Promise((resolve) => g(req, res, (err) => { lastErr = err || null; resolve(!err); }));
+    if (passed) return next();
+  }
+  return next(lastErr || new HttpError(403, 'You do not have permission to perform this action.'));
 };

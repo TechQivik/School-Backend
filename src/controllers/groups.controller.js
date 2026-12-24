@@ -11,7 +11,8 @@ async function ensureDefaults(schoolId) {
 }
 export const listGroups = asyncHandler(async (req, res) => {
   await ensureDefaults(req.user.schoolId);
-  const items = await StudentGroup.find({ schoolId: req.user.schoolId, ...(req.query.active === 'true' ? { isActive: true } : {}) }).sort({ name: 1 }).lean();
+  const q = String(req.query.q || '').trim();   // list search box
+  const items = await StudentGroup.find({ schoolId: req.user.schoolId, ...(req.query.active === 'true' ? { isActive: true } : {}), ...(q ? { name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } } : {}) }).sort({ name: 1 }).lean();
   res.json({ success: true, data: { items, pagination: { page: 1, limit: items.length, total: items.length, pages: 1 } } });
 });
 const clean = (v) => { const n = normalizeText('name', String(v ?? '')); if (!n) throw new HttpError(400, 'Group name is required.'); return n; };
