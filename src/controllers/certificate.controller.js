@@ -7,6 +7,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { branchFilter } from '../middleware/tenant.middleware.js';
 import { buildCertificatesPdf } from '../utils/certificatePdf.js';
 import { isSchoolAdminRole } from '../utils/roles.js';
+import { loadFamily, ownsStudent } from '../utils/family.js';
 
 const TYPES = ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'];
 const PREFIX = { BONAFIDE: 'BON', TC: 'TC', CONDUCT: 'CON', ACHIEVEMENT: 'ACH' };
@@ -24,6 +25,32 @@ export async function certificateBeforeCreate(req, data) {
   if (!data.serialNo) data.serialNo = serial(data.type, (await serialStart(req.user.schoolId, data.type)) + 1, data.issuedOn);
   return { data, branchId: st.branchId };
 }
+
+const DEFAULT_DESIGN = { accentColor: '#1d63ed', borderColor: '#b48214', classTeacherLabel: 'Class Teacher', principalLabel: 'Principal', footerText: 'This is a computer generated certificate.' };
+export const readDesign = asyncHandler(async (req, res) => {
+  const school = await School.findById(req.user.schoolId).select('certificateDesign').lean();
+  res.json({ success: true, data: { design: { ...DEFAULT_DESIGN, ...(school?.certificateDesign || {}) } } });
+});
+export const saveDesign = asyncHandler(async (req, res) => {
+  const input = req.body?.design;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Enter a valid certificate design.');
+  const design = { ...DEFAULT_DESIGN };
+  for (const key of ['accentColor', 'borderColor']) {
+    const value = input[key] ?? design[key];
+    if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value)) throw new HttpError(400, `Choose a valid ${key === 'accentColor' ? 'accent' : 'border'} colour.`);
+    design[key] = value;
+  }
+  for (const [key, label] of [['classTeacherLabel', 'Class teacher label'], ['principalLabel', 'Principal label'], ['footerText', 'Footer text']]) {
+    const value = String(input[key] ?? design[key]).trim();
+    if (!value || value.length > (key === 'footerText' ? 120 : 40)) throw new HttpError(400, `${label} is required and must fit its limit.`);
+    design[key] = value;
+  }
+  const school = await School.findById(req.user.schoolId);
+  if (!school) throw new HttpError(404, 'School not found.');
+  school.certificateDesign = design;
+  await school.save();
+  res.json({ success: true, message: 'Certificate design saved.', data: { design } });
+});
 
 // POST /certificates/bulk { classId, type, remark?, issuedOn? }  -> one certificate per active student of the class
 export const bulkGenerate = asyncHandler(async (req, res) => {
@@ -49,7 +76,7 @@ export const bulkGenerate = asyncHandler(async (req, res) => {
 });
 
 async function toItems(certs, schoolId) {
-  const [school, students] = await Promise.all([School.findById(schoolId).select('name city state').lean(), Student.find({ _id: { $in: certs.map((c) => c.studentId) } }).select('name admissionNo dob classId').lean()]);
+  const [school, students] = await Promise.all([School.findById(schoolId).select('name city state certificateDesign').lean(), Student.find({ _id: { $in: certs.map((c) => c.studentId) } }).select('name admissionNo dob classId').lean()]);
   const classes = await ClassRoom.find({ _id: { $in: students.map((s) => s.classId).filter(Boolean) } }).select('name section academicYearId').lean();
   const years = await AcademicYear.find({ _id: { $in: classes.map((c) => c.academicYearId).filter(Boolean) } }).select('name').lean();
   const sMap = new Map(students.map((s) => [String(s._id), s])), cMap = new Map(classes.map((c) => [String(c._id), c])), yMap = new Map(years.map((y) => [String(y._id), y.name]));
@@ -67,6 +94,7 @@ const safe = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-
 export const certificatePdf = asyncHandler(async (req, res) => {
   const cert = await Certificate.findOne({ _id: req.params.id, ...branchFilter(req) }).lean();
   if (!cert) throw new HttpError(404, 'Certificate not found.');
+  if (['PARENT', 'STUDENT'].includes(req.user.role) && !ownsStudent(await loadFamily(req), cert.studentId)) throw new HttpError(404, 'Certificate not found.');
   const [item] = await toItems([cert], req.user.schoolId);
   send(res, buildCertificatesPdf([item]), `Certificate-${cert.type}-${safe(item.student?.name)}.pdf`, req.query.inline === '1');
 });

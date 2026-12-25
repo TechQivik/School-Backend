@@ -21,6 +21,13 @@ const schoolSchema = new mongoose.Schema({
     modalTextColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '' },
     modalButtonColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '' },
   },
+  certificateDesign: {
+    accentColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '#1d63ed' },
+    borderColor: { type: String, trim: true, match: /^#[0-9a-fA-F]{6}$/, default: '#b48214' },
+    classTeacherLabel: { type: String, trim: true, maxlength: 40, default: 'Class Teacher' },
+    principalLabel: { type: String, trim: true, maxlength: 40, default: 'Principal' },
+    footerText: { type: String, trim: true, maxlength: 120, default: 'This is a computer generated certificate.' },
+  },
   status: { type: String, enum: ['ACTIVE', 'PENDING', 'SUSPENDED'], default: 'PENDING', index: true },
   chatSettings: {
     enabled: { type: Boolean, default: true },
@@ -28,7 +35,7 @@ const schoolSchema = new mongoose.Schema({
     parentSchoolEnabled: { type: Boolean, default: true },
   },
   leaveSettings: {
-    duplicateBlockTypes: { type: [String], enum: ['LEAVE', 'OD'], default: ['LEAVE', 'OD'] },
+    duplicateBlockTypes: { type: [String], enum: ['LEAVE', 'OD', 'PERMISSION'], default: ['LEAVE', 'OD'] },
   },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });

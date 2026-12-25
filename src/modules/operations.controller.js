@@ -298,6 +298,8 @@ export async function studentFromAdmission(req, adm, { admissionNo, classId }) {
   if (!mongoose.isValidObjectId(classId)) throw new HttpError(400, 'Choose a valid class.');
   const cls = await ClassRoom.findOne({ _id: classId, schoolId: req.user.schoolId, branchId: adm.branchId });
   if (!cls) throw new HttpError(404, 'Class not found in this branch.');
+  const gradeKey = value => String(value || '').toLowerCase().replace(/\b(std|standard|grade|class)\b/g, '').replace(/(\d+)(st|nd|rd|th)\b/g, '$1').replace(/[^a-z0-9]/g, '');
+  if (!adm.appliedClass || gradeKey(cls.name) !== gradeKey(adm.appliedClass)) throw new HttpError(400, 'The enrolled class must match the applicant’s applied class.');
   if (cls.capacity && (await Student.countDocuments({ classId, status: 'ACTIVE' })) >= cls.capacity) throw new HttpError(409, 'Class is full.');
   await validateRecord('students', Student, req, { admissionNo, classId }, null, adm.branchId); // admission number must be unique
   const student = await Student.create({ schoolId: adm.schoolId, branchId: adm.branchId, admissionNo: String(admissionNo).trim(), name: adm.applicantName, dob: adm.dob, classId,

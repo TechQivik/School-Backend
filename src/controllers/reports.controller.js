@@ -9,6 +9,7 @@ import { FeeInvoice, Attendance, Leave, Event, Meeting, Exam, Mark, DailyActivit
 import { syncExpired, monthlyValue } from '../utils/subscriptions.js';
 import { effectiveMatrix } from '../utils/permissions.js';
 import { groupTotals, sessionPct } from '../utils/attendance.js';
+import { teacherClassIds } from '../utils/teacherScope.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const monthKey = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -277,7 +278,14 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
     ]);
   }
   if (has('TEACHERS')) jobs.teachers = Teacher.countDocuments(base);
-  if (has('PARENTS')) jobs.parents = Parent.countDocuments(base);
+  if (has('PARENTS')) jobs.parents = req.user.role !== 'TEACHER'
+    ? Parent.countDocuments(base)
+    : (async () => {
+      const classIds = await teacherClassIds(req);
+      if (!classIds?.length) return 0;
+      const studentIds = await Student.distinct('_id', { ...base, status: 'ACTIVE', classId: { $in: classIds } });
+      return studentIds.length ? Parent.countDocuments({ ...base, studentIds: { $in: studentIds } }) : 0;
+    })();
   if (has('STUDENT_ATTENDANCE')) {
     jobs.attendance = Promise.all([
       Attendance.aggregate([{ $match: { ...base, type: 'STUDENT', date: { $gte: today, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals(null)]),

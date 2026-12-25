@@ -16,7 +16,7 @@ async function familyUsers(schoolId, studentIds) {
   const students = await Student.find({ schoolId, _id: { $in: studentIds } }).select('_id name parentIds userId').lean();
   const parents = await Parent.find({ schoolId, _id: { $in: students.flatMap((s) => s.parentIds || []) }, userId: { $ne: null } }).select('_id userId').lean();
   const byParent = new Map(parents.map((p) => [String(p._id), p.userId]));
-  return new Map(students.map((s) => [String(s._id), { name: s.name, users: [...new Set([...(s.parentIds || []).map((id) => byParent.get(String(id))), s.userId].filter(Boolean).map(String))] }]));
+  return new Map(students.map((s) => [String(s._id), { name: s.name, users: [...new Set((s.parentIds || []).map((id) => byParent.get(String(id))).filter(Boolean).map(String))] }]));
 }
 function newInvoiceText(name, list) {
   const parts = list.map((i) => `${i.title || 'Fee'} ${money(balanceOf(i))}${i.dueDate ? ` (due ${dmy(i.dueDate)})` : ''}`);

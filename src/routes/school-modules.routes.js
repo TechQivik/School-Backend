@@ -52,6 +52,47 @@ function eventDates(data, existing = {}) {
   if ((data.type ?? existing.type) === 'HOLIDAY' && !from) throw new HttpError(400, 'Choose the holiday date.');
   return data;
 }
+const MEDIA_FILE_LIMIT = 550 * 1024;
+function validateMediaFiles(files, label) {
+  if (files == null) return;
+  if (!Array.isArray(files) || files.length > 8) throw new HttpError(400, `${label} can contain up to 8 files.`);
+  let totalBytes = 0;
+  for (const file of files) {
+    if (typeof file !== 'string') throw new HttpError(400, `${label} contains an invalid file.`);
+    if (/^https:\/\//i.test(file)) continue;
+    const match = /^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/]+={0,2})$/.exec(file);
+    if (!match) throw new HttpError(400, `${label} files must be JPG, PNG, WebP, or PDF.`);
+    const bytes = Buffer.from(match[2], 'base64');
+    if (!bytes.length || bytes.length > MEDIA_FILE_LIMIT) throw new HttpError(400, `${label} files must be 550 KB or smaller.`);
+    totalBytes += bytes.length;
+  }
+  if (totalBytes > 6 * 1024 * 1024) throw new HttpError(400, `${label} total size cannot exceed 6 MB.`);
+}
+async function setEventClasses(req, data, existing = {}) {
+  const classIds = [...new Set((data.classIds ?? existing.classIds ?? []).map(value => String(value?._id || value)))];
+  const branchId = existing.branchId || (isSchoolAdminRole(req.user) ? req.body.branchId || req.user.branchId : req.user.branchId);
+  if (classIds.some(id => !mongoose.isValidObjectId(id))) throw new HttpError(400, 'Choose valid classes for this event.');
+  if (classIds.length) {
+    const classes = await A.ClassRoom.find({ _id: { $in: classIds }, schoolId: req.user.schoolId, ...(branchId ? { branchId } : {}) }).select('_id').lean();
+    if (classes.length !== classIds.length) throw new HttpError(400, 'Every selected event class must belong to this school branch.');
+  }
+  data.classIds = classIds;
+  if (data.participatingSchool !== undefined) data.participatingSchool = String(data.participatingSchool || '').trim().slice(0, 150);
+  return branchId;
+}
+async function eventBeforeCreate(req, data) {
+  eventDates(data);
+  validateMediaFiles(data.gallery, 'Event photos');
+  const branchId = await setEventClasses(req, data);
+  return { data, branchId };
+}
+async function eventBeforeUpdate(req, patch, existing) {
+  eventDates(patch, existing);
+  if ('gallery' in patch) validateMediaFiles(patch.gallery, 'Event photos');
+  const merged = { ...existing, ...patch };
+  if ('classIds' in patch || 'participatingSchool' in patch) await setEventClasses(req, merged, existing);
+  return patch;
+}
 const feedbackWriters = ['PARENT', 'STUDENT', 'TEACHER'];
 registerDefaults('FEEDBACK', { readRoles: ALL, createRoles: feedbackWriters, editRoles: ADMIN, deleteRoles: [] });
 const CERTIFICATE_LIMIT = 4 * 1024 * 1024;
@@ -525,7 +566,18 @@ async function normalizeAndCheckLeave(req, data, existing = null) {
     data.durationHours = null;
   }
   if (!mongoose.isValidObjectId(data.applicantId)) return;
-  if (data.leaveType === 'PERMISSION') return;
+  if (['OD', 'PERMISSION'].includes(data.leaveType)) {
+    const coveringLeave = await O.Leave.findOne({
+      schoolId: req.user.schoolId,
+      applicantId: data.applicantId,
+      leaveType: 'LEAVE',
+      status: { $in: ['PENDING', 'APPROVED'] },
+      fromDate: { $lte: toDate },
+      toDate: { $gte: fromDate },
+      ...(existing ? { _id: { $ne: existing._id } } : {}),
+    }).select('_id').lean();
+    if (coveringLeave) throw new HttpError(409, `A leave request already exists for this person on ${fromDate.toISOString().slice(0, 10)}.`);
+  }
   const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
   const blockTypes = school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD'];
   if (!blockTypes.includes(data.leaveType)) return;
@@ -637,16 +689,16 @@ async function leaveReadExtra(req) {
 
 router.get('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('view', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
   const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
-  res.json({ success: true, data: { duplicateBlockTypes: (school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD']).filter(type => ['LEAVE', 'OD'].includes(type)) } });
+  res.json({ success: true, data: { duplicateBlockTypes: (school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD']).filter(type => ['LEAVE', 'OD', 'PERMISSION'].includes(type)) } });
 }));
 router.put('/leave-settings', authorize(...ADMIN), requireModule('LEAVE'), gate('edit', ADMIN, 'LEAVE'), asyncHandler(async (req, res) => {
   const values = req.body?.duplicateBlockTypes;
-  const allowed = new Set(['LEAVE', 'OD']);
+  const allowed = new Set(['LEAVE', 'OD', 'PERMISSION']);
   if (!Array.isArray(values) || values.some(value => !allowed.has(value))) throw new HttpError(400, 'Choose valid leave request types for duplicate blocking.');
   const duplicateBlockTypes = [...new Set(values)];
   const school = await School.findByIdAndUpdate(req.user.schoolId, { $set: { 'leaveSettings.duplicateBlockTypes': duplicateBlockTypes } }, { new: true }).select('leaveSettings').lean();
   if (!school) throw new HttpError(404, 'School not found.');
-  res.json({ success: true, data: { duplicateBlockTypes: school.leaveSettings.duplicateBlockTypes.filter(type => ['LEAVE', 'OD'].includes(type)) } });
+  res.json({ success: true, data: { duplicateBlockTypes: school.leaveSettings.duplicateBlockTypes.filter(type => ['LEAVE', 'OD', 'PERMISSION'].includes(type)) } });
 }));
 
 // Timetable: store times as HH:MM and make sure a period ends after it starts.
@@ -754,6 +806,14 @@ const admissionBeforeUpdate = async (req, patch, existing) => {
   }
   return patch;
 };
+async function admissionAfterUpdate(_req, admission, existing) {
+  if (!admission.studentId) return;
+  if (admission.status === 'REJECTED') {
+    await A.Student.updateOne({ _id: admission.studentId, schoolId: admission.schoolId }, { $set: { status: 'REJECTED' } });
+  } else if (existing.status === 'REJECTED') {
+    await A.Student.updateOne({ _id: admission.studentId, schoolId: admission.schoolId, status: 'REJECTED' }, { $set: { status: 'ACTIVE' } });
+  }
+}
 
 // ---- Exams: marks must make sense
 function checkSchedule(data, { requireTimes = true } = {}) {
@@ -803,12 +863,20 @@ async function validateExamSubjects(req, data) {
 }
 /** Same class with the same Start and End dates cannot get a second exam. */
 async function checkDuplicateExam(req, data, id) {
-  if (!data.startDate || !data.endDate) return;
-  const day0 = (v) => { const t = new Date(v); t.setUTCHours(0, 0, 0, 0); return t; }, next = (t) => new Date(t.getTime() + 864e5);
-  const s = day0(data.startDate), e = day0(data.endDate), classIds = (data.classIds?.length ? data.classIds : [data.classId]).filter(Boolean);
-  const other = await O.Exam.findOne({ schoolId: req.user.schoolId, ...(id ? { _id: { $ne: id } } : {}), startDate: { $gte: s, $lt: next(s) }, endDate: { $gte: e, $lt: next(e) },
-    $or: [{ classIds: { $in: classIds } }, { classId: { $in: classIds } }] }).select('name').lean();
-  if (other) throw new HttpError(409, `An exam (${other.name}) already exists for this class with the same start and end dates.`);
+  const classIds = (data.classIds?.length ? data.classIds : [data.classId]).filter(Boolean).map(String);
+  if (!classIds.length) return;
+  const dayKey = value => value ? new Date(value).toISOString().slice(0, 10) : '';
+  const start = dayKey(data.startDate), end = dayKey(data.endDate);
+  const requestedDates = new Set([start, end, ...(data.schedule || []).map(row => dayKey(row.date))].filter(Boolean));
+  const otherExams = await O.Exam.find({ schoolId: req.user.schoolId, ...(id ? { _id: { $ne: id } } : {}),
+    $or: [{ classIds: { $in: classIds } }, { classId: { $in: classIds } }] }).select('name startDate endDate schedule').lean();
+  for (const other of otherExams) {
+    const otherStart = dayKey(other.startDate), otherEnd = dayKey(other.endDate);
+    const scheduledDates = new Set((other.schedule || []).map(row => dayKey(row.date)).filter(Boolean));
+    const dateCollision = [...requestedDates].some(date => (otherStart && otherEnd && date >= otherStart && date <= otherEnd) || scheduledDates.has(date));
+    const rangesOverlap = start && end && otherStart && otherEnd && start <= otherEnd && end >= otherStart;
+    if (dateCollision || rangesOverlap) throw new HttpError(409, `An exam (${other.name}) already uses a date selected for this class.`);
+  }
 }
 const examBeforeCreate = async (req, data) => {
   checkSchedule(data);
@@ -875,7 +943,7 @@ const validateStudentParent = (data) => {
 };
 // Students: status, date of birth and gender are required (website, app and CSV).
 function studentRequired(d) {
-  if (!['ACTIVE', 'TC_ISSUED', 'ALUMNI'].includes(d.status)) throw new HttpError(400, 'Status is required.');
+  if (!['ACTIVE', 'TC_ISSUED', 'ALUMNI', 'REJECTED'].includes(d.status)) throw new HttpError(400, 'Status is required.');
   if (!d.dob) throw new HttpError(400, 'Date of birth is required.');
   if (!['MALE', 'FEMALE', 'OTHER'].includes(d.gender)) throw new HttpError(400, 'Gender is required.');
 }
@@ -1011,6 +1079,7 @@ async function invoiceAfterUpdate(req, invoice) {
   await scheduleFeeDueNotifications([row], req.user._id);
 }
 async function portfolioBeforeCreate(req, data, expectedBranchId) {
+  validateMediaFiles(data.mediaUrls, 'Portfolio certificates and photos');
   const branchId = req.user.role === 'TEACHER' ? req.user.branchId : expectedBranchId || req.body?.branchId;
   const student = mongoose.isValidObjectId(data.studentId)
     ? await A.Student.findOne({ _id: data.studentId, schoolId: req.user.schoolId, status: 'ACTIVE', ...(branchId ? { branchId } : {}) }).select('classId branchId').lean()
@@ -1141,12 +1210,13 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
   return patch;
 };
 async function notificationReadExtra(req) {
-  if (isSchoolAdminRole(req.user)) return null;
+  if (isSchoolAdminRole(req.user)) return req.query.unread === 'true' ? { readBy: { $ne: req.user._id } } : null;
   const now = new Date(), d0 = todayStart();
   return { $and: [
     { $or: [{ fromDate: null }, { fromDate: { $lte: now } }] },
     { $or: [{ toDate: null }, { toDate: { $gte: d0 } }] },
     ...(req.user.role === 'TEACHER' ? [{ $or: [{ audience: { $in: ['ALL', 'TEACHERS', 'CLASS'] } }, { audience: 'TARGETED', recipientUserIds: req.user._id }] }] : []),
+    ...(req.query.unread === 'true' ? [{ readBy: { $ne: req.user._id } }] : []),
   ] };
 }
 router.patch('/notifications/:id/read', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
@@ -1332,8 +1402,10 @@ router.post('/fee-invoices/:id/report-payment', authorize('PARENT'), requireModu
 router.patch('/fee-invoices/:id/payments/:paymentId/decision', authorize(...ADMIN), requireModule('FEES'), gate('edit', ADMIN, 'FEES'), C.decideInvoicePayment);
 router.get('/fee-invoices', backfillInvoiceClass);
 router.post('/certificates/bulk', authorize(...ADMIN), requireModule('CERTIFICATES'), gate('create', ADMIN, 'CERTIFICATES'), CE.bulkGenerate);
+router.get('/certificates/design', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.readDesign);
+router.put('/certificates/design', authorize(...ADMIN), requireModule('CERTIFICATES'), gate('edit', ADMIN, 'CERTIFICATES'), CE.saveDesign);
 router.get('/certificates/bulk-pdf', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.bulkPdf);
-router.get('/certificates/:id/pdf', authorize(...T), requireModule('CERTIFICATES'), gate('view', T, 'CERTIFICATES'), CE.certificatePdf);
+router.get('/certificates/:id/pdf', authorize(...ALL), requireModule('CERTIFICATES'), gate('view', ALL, 'CERTIFICATES'), CE.certificatePdf);
 
 // Generic tenant-scoped CRUD per module: [path, Model, moduleKey, {fields, writeRoles, readRoles}]
 const f = (...x) => ['branchId', ...x];
@@ -1441,16 +1513,17 @@ const classReadExtra = async (req) => {
 };
 
 const studentReadExtra = async (req) => {
+  const notRejected = { status: { $ne: 'REJECTED' } };
   if (req.user.role === 'TEACHER') {
     const classIds = await teacherClassIds(req);
-    if (classIds === null) return null;
-    return { classId: { $in: classIds } };
+    if (classIds === null) return notRejected;
+    return { $and: [notRejected, { classId: { $in: classIds } }] };
   }
   if (req.user.role === 'PARENT' || req.user.role === 'STUDENT') {
     const family = await loadFamily(req);
-    return { _id: { $in: family?.studentIds || [] } };
+    return { $and: [notRejected, { _id: { $in: family?.studentIds || [] } }] };
   }
-  return null;
+  return notRejected;
 };
 
 const parentReadExtra = async (req) => {
@@ -1572,7 +1645,7 @@ const defs = [
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
     decorateItems: decorateParents, readExtra: parentReadExtra,
   }],
-  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status', 'enrollAdmissionNo', 'enrollClassId'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate, afterDelete: admissionAfterDelete }],
+  ['admissions', A.Admission, 'ADMISSIONS', f('applicantName', 'photoUrl', 'dob', 'appliedClass', 'appliedGroup', 'parentName', 'parentOccupation', 'guardianName', 'phone', 'source', 'status', 'enrollAdmissionNo', 'enrollClassId'), { searchFields: ['applicantName', 'phone', 'parentName'], beforeCreate: admissionBeforeCreate, beforeUpdate: admissionBeforeUpdate, afterUpdate: admissionAfterUpdate, afterDelete: admissionAfterDelete }],
   ['homework', O.Homework, 'HOMEWORK', f('classId', 'subjectId', 'assignedTeacherId', 'title', 'description', 'dueDate', 'attachments'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], decorateItems: homeworkNames, beforeCreate: homeworkBeforeCreate, afterCreate: homeworkAfterCreate, beforeUpdate: homeworkBeforeUpdate, afterUpdate: homeworkAfterUpdate, afterDelete: homeworkAfterDelete }],
   ['daily-activities', O.DailyActivity, 'DAILY_ACTIVITIES', f('classId', 'date', 'title', 'notes', 'mediaUrls'), { writeRoles: T, readRoles: ALL, searchFields: ['title'] }],
   ['leaves', O.Leave, 'LEAVE', f('applicantType', 'applicantId', 'leaveType', 'fromDate', 'toDate', 'fromTime', 'toTime', 'durationHours', 'reason', 'classId', 'academicYearId'), { writeRoles: ['TEACHER', 'PARENT', 'STUDENT'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['reason', 'applicantName'], searchExtra: leaveSearchExtra, beforeCreate: leaveBeforeCreate, beforeUpdate: leaveBeforeUpdate, beforeDelete: leaveBeforeDelete, afterCreate: leaveAfterCreate, readExtra: leaveReadExtra }],
@@ -1592,13 +1665,13 @@ const defs = [
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
-  ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'description', 'gallery'), { readRoles: ALL,
-    beforeCreate: async (_req, data) => ({ data: eventDates(data) }), beforeUpdate: async (_req, data, existing) => eventDates(data, existing) }],
-  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
-  ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'classId', 'category', 'title', 'description', 'mediaUrls', 'date'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: portfolioBeforeCreate, beforeUpdate: portfolioBeforeUpdate }],
+  ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'classIds', 'participatingSchool', 'description', 'gallery'), { readRoles: ALL,
+    beforeCreate: eventBeforeCreate, beforeUpdate: eventBeforeUpdate }],
+  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { readRoles: ALL, searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
+  ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'classId', 'category', 'title', 'description', 'mediaUrls', 'date', 'participatingSchool'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: portfolioBeforeCreate, beforeUpdate: portfolioBeforeUpdate }],
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
   ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'], beforeCreate: meetingBeforeCreate, afterCreate: meetingAfterCreate, beforeUpdate: meetingBeforeUpdate }],
-  ['extra-curricular', O.ExtraCurricular, 'EXTRA_CURRICULAR', f('studentId', 'activity', 'category', 'level', 'position', 'achievement', 'date', 'remarks'), { writeRoles: T, readRoles: ALL, searchFields: ['activity', 'achievement', 'position'], beforeCreate: extraBeforeCreate }],
+  ['extra-curricular', O.ExtraCurricular, 'EXTRA_CURRICULAR', f('studentId', 'activity', 'category', 'level', 'position', 'achievement', 'date', 'remarks', 'participatingSchool'), { writeRoles: T, readRoles: ALL, searchFields: ['activity', 'achievement', 'position'], beforeCreate: extraBeforeCreate }],
   ['extra-sessions', O.ExtraSession, 'EXTRA_SESSIONS', f('category', 'name', 'classIds', 'studentIds', 'staffId', 'daysOfWeek', 'startTime', 'endTime', 'durationMinutes', 'status'), { readRoles: T, searchFields: ['name'], beforeCreate: extraSessionBeforeCreate, beforeUpdate: extraSessionBeforeUpdate }],
   ['visitors', O.Visitor, 'VISITORS', f('name', 'phone', 'purpose', 'personToVisit', 'visitedStaffId', 'entryAt', 'exitAt', 'status'), { readRoles: ADMIN, searchFields: ['name', 'phone', 'personToVisit'], beforeCreate: visitorBeforeCreate, beforeUpdate: visitorBeforeUpdate }],
   ['gate-passes', O.GatePass, 'GATE_PASSES', f('studentId', 'classId', 'reason', 'requestedAt', 'exitAt', 'returnAt'), { readRoles: ADMIN, searchFields: ['reason'], searchExtra: studentNameSearch(), beforeCreate: async (req, data) => {

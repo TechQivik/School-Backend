@@ -31,7 +31,7 @@ export const Student = tenantModel('Student', {
   dob: Date, gender: { type: String, enum: ['MALE', 'FEMALE', 'OTHER'] },
   classId: oid('ClassRoom', { required: true }), rollNo: String,
   parentIds: [oid('Parent')],
-  status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI'], default: 'ACTIVE' },
+  status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI', 'REJECTED'], default: 'ACTIVE' },
   address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'), transportStop: String,   // the child's bus stop (one of the route's stops)
   userId: oid('User'), // the student's own app login (optional)
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);

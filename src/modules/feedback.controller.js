@@ -16,7 +16,9 @@ export const listFeedback = asyncHandler(async (req, res) => {
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
   const filter = isSchoolAdminRole(req.user)
     ? branchFilter(req)
-    : { schoolId: req.user.schoolId, reporterUserId: req.user._id };
+    : req.user.role === 'TEACHER'
+      ? { schoolId: req.user.schoolId, branchId: req.user.branchId, reporterRole: 'PARENT' }
+      : { schoolId: req.user.schoolId, reporterUserId: req.user._id };
   if (req.query.status) {
     if (!['OPEN', 'REVIEWED', 'RESOLVED'].includes(req.query.status)) throw new HttpError(400, 'Invalid feedback status.');
     filter.status = req.query.status;
@@ -100,6 +102,32 @@ export const submitFeedback = asyncHandler(async (req, res) => {
     message: cleanMessage,
     createdBy: req.user._id,
   });
+  if (req.user.role === 'PARENT') {
+    try {
+      const staff = await User.find({
+        schoolId: req.user.schoolId,
+        isActive: { $ne: false },
+        $or: [
+          { role: 'SCHOOL_ADMIN' },
+          { role: 'TEACHER', branchId },
+        ],
+      }).select('_id').lean();
+      const recipients = [...new Set(staff.map(user => String(user._id)))].filter(id => id !== String(req.user._id));
+      if (recipients.length) await Notification.create({
+        schoolId: feedback.schoolId,
+        branchId: feedback.branchId,
+        title: 'New parent feedback',
+        body: `${req.user.name || 'A parent'} submitted feedback${feedback.studentId ? ` for ${student?.name || 'a student'}` : ''}: ${cleanSubject}`,
+        audience: 'TARGETED',
+        recipientUserIds: recipients,
+        fromDate: new Date(),
+        source: 'FEEDBACK',
+        createdBy: req.user._id,
+      });
+    } catch (error) {
+      console.error('[feedback] Could not notify school staff:', error.message);
+    }
+  }
   res.status(201).json({ success: true, message: 'Feedback sent to the school admin.', data: { item: feedback } });
 });
 

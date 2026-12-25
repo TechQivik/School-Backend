@@ -90,9 +90,9 @@ export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { requ
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });
 // type HOLIDAY marks school holidays (shown on the parents' calendar and attendance); endDate for events that run several days.
-export const Event = tenantModel('Event', { name: { type: String, required: true }, type: { type: String, enum: ['EVENT', 'HOLIDAY'], default: 'EVENT' }, date: Date, endDate: Date, description: String, gallery: [String] });
+export const Event = tenantModel('Event', { name: { type: String, required: true }, type: { type: String, enum: ['EVENT', 'HOLIDAY'], default: 'EVENT' }, date: Date, endDate: Date, classIds: [oid('ClassRoom')], participatingSchool: String, description: String, gallery: [String] });
 export const Certificate = tenantModel('Certificate', { studentId: oid('Student', { required: true }), type: { type: String, enum: ['BONAFIDE', 'TC', 'CONDUCT', 'ACHIEVEMENT'], required: true }, serialNo: String, issuedOn: { type: Date, default: Date.now }, remark: String, data: Object });
-export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), category: String, title: String, description: String, mediaUrls: [String], date: Date });
+export const Portfolio = tenantModel('Portfolio', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), category: String, title: String, description: String, mediaUrls: [String], date: Date, participatingSchool: String });
 export const Notification = tenantModel('Notification', { title: { type: String, required: true }, body: String, audience: { type: String, enum: ['ALL', 'PARENTS', 'TEACHERS', 'STUDENTS', 'CLASS', 'TARGETED'], default: 'ALL' }, classId: oid('ClassRoom'), readBy: [oid('User')],
   fromDate: Date, toDate: Date,      // shown / pushed to parents, teachers and students only between these dates (blank = always)
   recipientUserIds: [oid('User')],
@@ -152,4 +152,4 @@ export const MaintenanceRequest = tenantModel('MaintenanceRequest', {
 // Extra-curricular: one record per student per activity / event they took part in.
 export const EXTRA_CATEGORIES = ['SPORTS', 'ARTS', 'MUSIC', 'DANCE', 'CLUBS', 'NCC_NSS', 'COMPETITION', 'OTHER'];
 export const EXTRA_LEVELS = ['SCHOOL', 'ZONE', 'DISTRICT', 'STATE', 'NATIONAL', 'INTERNATIONAL'];
-export const ExtraCurricular = tenantModel('ExtraCurricular', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), activity: { type: String, required: true }, category: { type: String, enum: EXTRA_CATEGORIES, default: 'OTHER' }, level: { type: String, enum: EXTRA_LEVELS, default: 'SCHOOL' }, position: String, achievement: String, date: Date, remarks: String });
+export const ExtraCurricular = tenantModel('ExtraCurricular', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), activity: { type: String, required: true }, category: { type: String, enum: EXTRA_CATEGORIES, default: 'OTHER' }, level: { type: String, enum: EXTRA_LEVELS, default: 'SCHOOL' }, position: String, achievement: String, date: Date, remarks: String, participatingSchool: String });

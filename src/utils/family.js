@@ -46,6 +46,7 @@ export function familyFilter(path, family, role, userId) {
     case 'fee-invoices':
     case 'portfolio':
     case 'extra-curricular':
+    case 'certificates':
       return { studentId: { $in: studentIds } };
     case 'leaves':
       return { applicantType: 'STUDENT', applicantId: { $in: idsAnyForm(studentIds) } };
