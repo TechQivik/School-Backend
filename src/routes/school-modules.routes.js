@@ -580,17 +580,24 @@ async function normalizeAndCheckLeave(req, data, existing = null) {
   }
   const school = await School.findById(req.user.schoolId).select('leaveSettings').lean();
   const blockTypes = school?.leaveSettings?.duplicateBlockTypes || ['LEAVE', 'OD'];
-  if (!blockTypes.includes(data.leaveType)) return;
+  // sheet 25 Dec #61: a day with a full leave cannot also have OD, permission or any other request (and the other way round)
+  const types = data.leaveType === 'LEAVE' ? null : blockTypes.includes(data.leaveType) ? ['LEAVE', data.leaveType] : ['LEAVE'];
   const duplicate = await O.Leave.findOne({
     schoolId: req.user.schoolId,
     applicantId: data.applicantId,
-    leaveType: data.leaveType,
+    ...(types ? { leaveType: { $in: types } } : {}),
     status: { $in: ['PENDING', 'APPROVED'] },
     fromDate: { $lte: toDate },
     toDate: { $gte: fromDate },
     ...(existing ? { _id: { $ne: existing._id } } : {}),
   }).select('_id').lean();
-  if (duplicate) throw new HttpError(409, `A ${data.leaveType.toLowerCase()} request already exists for this person on an overlapping date.`);
+  if (duplicate) {
+    const other = await O.Leave.findById(duplicate._id).select('leaveType').lean();
+    const t = String(other?.leaveType || data.leaveType).toLowerCase();
+    throw new HttpError(409, other?.leaveType === 'LEAVE' && data.leaveType !== 'LEAVE'
+      ? `Leave is already applied for this date, so ${String(data.leaveType).toLowerCase()} cannot be applied on the same date.`
+      : `A ${t} request already exists for this person on an overlapping date.`);
+  }
 }
 
 async function leaveBeforeUpdate(req, patch, existing) {

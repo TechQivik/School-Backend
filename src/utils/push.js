@@ -90,7 +90,9 @@ const STYLE = {
 export function styled(title, source) {
   const [mark, color] = STYLE[source] || STYLE.NOTICE;
   const t = String(title || '').trim();
-  return { title: /^\p{Extended_Pictographic}/u.test(t) ? t : `${mark} ${t}`, color };
+  // Professional look (sheet 25 Dec): no emoji in the title on the phone; the school icon + category colour mark the type
+  void mark;
+  return { title: t.replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '') || t, color };
 }
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
