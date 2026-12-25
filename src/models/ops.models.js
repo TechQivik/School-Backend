@@ -61,6 +61,9 @@ export const TransportRoute = tenantModel('TransportRoute', {
   // Live tracking: the driver's login, and the map place of each stop (stops = names in pick-up order)
   driverUserId: oid('User'),
   stopPoints: [{ name: String, lat: Number, lng: Number, _id: false }],
+  // Trip start times ('HH:MM', India time). The server reminds the driver (5 and 10 min late) and alerts the admin (10 min late).
+  morningStart: String, eveningStart: String,
+  runDays: { type: String, enum: ['MON_SAT', 'MON_FRI', 'EVERY_DAY'], default: 'MON_SAT' },
 });
 // One bus trip (morning to school / evening from school). The driver's phone sends GPS points; parents see the last one.
 export const TransportTrip = tenantModel('TransportTrip', {
@@ -73,7 +76,16 @@ export const TransportTrip = tenantModel('TransportTrip', {
   nextStopIndex: { type: Number, default: 0 },
   passedStops: [String], alertedStops: [String],
   path: [{ lat: Number, lng: Number, at: Date, _id: false }],
+  scheduledAt: Date, lateMin: Number,   // the route's start time for this trip, and how late it started (minutes)
+  allStopsPassedAt: Date,               // evening trip: when the last stop was passed (trip ends by itself 10 min later)
 }, [[{ schoolId: 1, routeId: 1, status: 1 }], [{ schoolId: 1, status: 1 }]]);
+// One scheduled trip on one day: reminders sent, and whether it started (and how late) or was missed. Used for the punctuality report.
+export const TransportCheck = tenantModel('TransportCheck', {
+  routeId: oid('TransportRoute', { required: true }), date: { type: String, required: true },   // YYYY-MM-DD (India)
+  direction: { type: String, enum: ['TO_SCHOOL', 'FROM_SCHOOL'], required: true }, scheduledAt: Date,
+  driverUserId: oid('User'), driverReminders: { type: Number, default: 0 }, adminAlertAt: Date,
+  tripId: oid('TransportTrip'), startedAt: Date, lateMin: Number, missed: { type: Boolean, default: false },
+}, [[{ schoolId: 1, routeId: 1, date: 1, direction: 1 }, { unique: true }], [{ schoolId: 1, date: 1 }]]);
 export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });

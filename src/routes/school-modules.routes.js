@@ -359,19 +359,19 @@ router.post('/games/score', authorize(...ALL), GM.saveScore);
 router.get('/games/leaderboard', authorize(...ALL), GM.leaderboard);
 
 // ---- Phone notifications (Firebase): the app registers its token after login and removes it at logout.
-router.post('/devices', authorize(...ALL), asyncHandler(async (req, res) => {
+router.post('/devices', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
   const token = String(req.body?.token || '').trim();
   if (!token || token.length > 4096) throw new HttpError(400, 'A valid device token is required.');
   const platform = ['android', 'ios', 'web'].includes(req.body?.platform) ? req.body.platform : 'android';
   await DeviceToken.findOneAndUpdate({ token }, { $set: { userId: req.user._id, schoolId: req.user.schoolId || null, role: req.user.role, platform, lastSeenAt: new Date() } }, { upsert: true, new: true });
   res.json({ success: true, data: { registered: true, pushReady: pushConfigured() } });
 }));
-router.delete('/devices', authorize(...ALL), asyncHandler(async (req, res) => {
+router.delete('/devices', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
   const token = String(req.body?.token || req.query?.token || '').trim();
   if (token) await DeviceToken.deleteOne({ token, userId: req.user._id });
   res.json({ success: true, data: { removed: !!token } });
 }));
-router.post('/devices/test', authorize(...ALL), asyncHandler(async (req, res) => {
+router.post('/devices/test', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
   if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (the Firebase keys are missing in the server settings).');
   const devices = await DeviceToken.countDocuments({ userId: req.user._id });
   if (!devices) throw new HttpError(404, 'This phone is not registered for notifications yet. Allow notifications in the app, then try again.');
@@ -1310,6 +1310,7 @@ async function maintenanceBeforeCreate(req, data) {
 // ---- Bus live tracking (driver app, parents, admin live map) — before the generic CRUD routers
 const TR = requireModule('TRANSPORT');
 router.get('/transport/map-config', authorize(...ALL, 'DRIVER'), TR, TRK.mapConfig);
+router.get('/transport/punctuality', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.punctualityReport);
 router.get('/transport/driver', authorize('DRIVER'), TR, TRK.driverHome);
 router.post('/transport/trips', authorize('DRIVER'), TR, TRK.startTrip);
 router.post('/transport/trips/:id/locations', authorize('DRIVER'), TR, TRK.addLocations);
@@ -1346,6 +1347,11 @@ const transportFeeForType = (data) => {
 };
 // Live tracking fields: the driver login must be a DRIVER of this school; stop places must be real map points of this route's stops.
 async function checkTracking(req, data, stops) {
+  for (const k of ['morningStart', 'eveningStart']) if (k in data) {
+    if (!data[k]) data[k] = '';
+    else if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(data[k]))) throw new HttpError(400, `${k === 'morningStart' ? 'Morning' : 'Evening'} start time must look like 07:15.`);
+  }
+  if ('runDays' in data && !['MON_SAT', 'MON_FRI', 'EVERY_DAY'].includes(data.runDays)) data.runDays = 'MON_SAT';
   // school gate place pinned on the website map (kept on the school, used by every route)
   if ('schoolLocation' in data) {
     const loc = data.schoolLocation; delete data.schoolLocation;
@@ -1583,7 +1589,7 @@ const defs = [
     },
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'description', 'gallery'), { readRoles: ALL,

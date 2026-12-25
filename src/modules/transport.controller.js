@@ -12,6 +12,7 @@ import { loadFamily } from '../utils/family.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { isSchoolAdminRole } from '../utils/roles.js';
+import { dueStatus, punctuality, recordTripStart, timeText as tText } from './transport.jobs.js';
 import {
   ALERT_DIST_M, ALERT_ETA_MIN, SCHOOL_RADIUS_M, advance, cleanPoints, distanceM, etaTo, etaToPoint, sequenceOf, smoothSpeed, validPoint,
 } from '../utils/busEta.js';
@@ -55,12 +56,12 @@ async function driverRoute(req, routeId) {
 
 /** Driver home: his route(s), any trip already running, stops and school place. */
 export const driverHome = asyncHandler(async (req, res) => {
-  const routes = await TransportRoute.find({ schoolId: req.user.schoolId, driverUserId: req.user._id }).select('name vehicleNo stops stopPoints').sort({ name: 1 }).lean();
+  const routes = await TransportRoute.find({ schoolId: req.user.schoolId, driverUserId: req.user._id }).select('name vehicleNo stops stopPoints morningStart eveningStart runDays').sort({ name: 1 }).lean();
   const [trips, school] = await Promise.all([
     TransportTrip.find({ schoolId: req.user.schoolId, driverUserId: req.user._id, status: 'ACTIVE' }).select('-path').lean(),
     School.findById(req.user.schoolId).select('name location').lean(),
   ]);
-  res.json({ success: true, data: { routes: routes.map((r) => ({ ...r, activeTrip: trips.find((t) => String(t.routeId) === String(r._id)) || null })),
+  res.json({ success: true, data: { routes: routes.map((r) => ({ ...r, activeTrip: trips.find((t) => String(t.routeId) === String(r._id)) || null, due: dueStatus(r) })),
     schoolName: school?.name || '', schoolLocation: validPoint(school?.location) ? school.location : null } });
 });
 
@@ -74,6 +75,9 @@ export const startTrip = asyncHandler(async (req, res) => {
     throw new HttpError(409, 'A trip is already running on this route. End it first.');
   }
   const trip = await TransportTrip.create({ schoolId: req.user.schoolId, branchId: route.branchId, routeId: route._id, driverUserId: req.user._id, direction, startedAt: new Date(), createdBy: req.user._id });
+  // on time or late against the route's start time (punctuality report); stops the "start your trip" reminders
+  const sched = await recordTripStart(route, trip);
+  if (sched) { trip.scheduledAt = sched.scheduledAt; trip.lateMin = sched.lateMin; await trip.save(); }
   const users = await routeFamilies(req.user.schoolId, route._id);
   await notifyFamilies(trip, route, users, `Bus started – ${route.name}`,
     `${route.vehicleNo ? route.vehicleNo + ' ' : ''}started the ${DIR_TEXT[direction]} at ${timeText(trip.startedAt)}. Open Track bus to see it live.`, 'start');
@@ -123,6 +127,8 @@ export const addLocations = asyncHandler(async (req, res) => {
     }
   }
   trip.alertedStops = [...alerted];
+  // evening trip: all stops passed → it ends by itself 10 minutes later if the driver forgets (transport.jobs.js)
+  if (trip.direction === 'FROM_SCHOOL' && seq.length && trip.nextStopIndex >= seq.length && !trip.allStopsPassedAt) trip.allStopsPassedAt = last.at;
 
   // Morning trip: reaching the school gate ends the trip
   let reached = false;
@@ -166,7 +172,12 @@ export const saveStopLocation = asyncHandler(async (req, res) => {
 function liveView(route, trip, school, target) {
   const seq = sequenceOf(route, trip?.direction || 'TO_SCHOOL');
   const out = { routeId: route._id, routeName: route.name, vehicleNo: route.vehicleNo || '', driverName: route.driverName || '', driverPhone: route.driverPhone || '',
-    stops: route.stops || [], stopPoints: (route.stopPoints || []).filter(validPoint), schoolLocation: validPoint(school?.location) ? school.location : null, status: 'NOT_STARTED' };
+    stops: route.stops || [], stopPoints: (route.stopPoints || []).filter(validPoint), schoolLocation: validPoint(school?.location) ? school.location : null, status: 'NOT_STARTED',
+    morningStart: route.morningStart || '', eveningStart: route.eveningStart || '' };
+  // not started yet: is it due? (start time passed → DELAYED)
+  const due = dueStatus(route);
+  const tripForDue = due && trip && trip.direction === due.direction && new Date(trip.startedAt) >= new Date(due.scheduledAt.getTime() - 90 * 60000);
+  if (due && !tripForDue && !(trip && trip.status === 'ACTIVE')) { out.due = { direction: due.direction, scheduledAt: due.scheduledAt, lateMin: due.lateMin, text: tText(due.scheduledAt) }; if (due.lateMin >= 5) { out.status = 'DELAYED'; return out; } }
   if (!trip) return out;
   const ageSec = trip.last?.at ? Math.round((Date.now() - new Date(trip.last.at)) / 1000) : null;
   Object.assign(out, { tripId: trip._id, direction: trip.direction, startedAt: trip.startedAt, endedAt: trip.endedAt || null, reachedSchoolAt: trip.reachedSchoolAt || null,
@@ -213,4 +224,10 @@ export const liveBuses = asyncHandler(async (req, res) => {
   ]);
   const items = routes.map((r) => liveView(r, trips.find((t) => String(t.routeId) === String(r._id) && t.status === 'ACTIVE') || trips.find((t) => String(t.routeId) === String(r._id)) || null, school));
   res.json({ success: true, data: { items, schoolLocation: validPoint(school?.location) ? school.location : null } });
+});
+
+/** Admin / staff: each route's on-time, late and missed trips over the last 7 (or ?days=) days. */
+export const punctualityReport = asyncHandler(async (req, res) => {
+  const days = Math.min(31, Math.max(1, parseInt(req.query.days, 10) || 7));
+  res.json({ success: true, data: { days, items: await punctuality(req.user.schoolId, days) } });
 });

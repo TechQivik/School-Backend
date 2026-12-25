@@ -11,6 +11,7 @@ import subscriptionRoutes from './routes/subscription.routes.js';
 import branchRoutes from './routes/branch.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import { deliverDueNotifications, pushAfterChanges } from './utils/push.js';
+import { checkBusTrips } from './modules/transport.jobs.js';
 import { createUpcomingPeriodReminders } from './utils/timetableNotifications.js';
 import { createUpcomingExtraSessionReminders } from './utils/extraSessionNotifications.js';
 import { runDueFinanceRecurring } from './controllers/platform-finance.controller.js';
@@ -73,8 +74,9 @@ app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterC
 export async function runDueJobs() {
   const reminders = await createUpcomingPeriodReminders();
   const extraSessionReminders = await createUpcomingExtraSessionReminders();
+  const bus = await checkBusTrips().catch((e) => ({ error: e.message }));   // bus trip start-time reminders + auto-end
   const delivery = await deliverDueNotifications();
-  return { reminders, extraSessionReminders, delivery };
+  return { reminders, extraSessionReminders, bus, delivery };
 }
 // Called only by the Cloudflare cron. A Node server runs these jobs itself.
 app.post('/api/v1/internal/push-due', async (req, res) => {

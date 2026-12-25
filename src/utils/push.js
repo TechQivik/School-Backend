@@ -166,6 +166,9 @@ function screenFor(n) {
     case 'LEAVE_DECISION': return '/m/leaves';
     case 'FEE_PAYMENT': case 'FEE_DUE': case 'FEE_INVOICE': return '/m/fee-invoices';
     case 'RESULTS': return '/exams/results';
+    case 'TRANSPORT': return '/track-bus';            // parents: bus started / arriving / reached
+    case 'TRANSPORT_DRIVER': return '/driver';        // driver: start your trip
+    case 'TRANSPORT_ALERT': return '/transport/live'; // admin: trip not started
     default: return `/m/notifications/${n._id}`;
   }
 }
