@@ -32,7 +32,11 @@ export const Student = tenantModel('Student', {
   classId: oid('ClassRoom', { required: true }), rollNo: String,
   parentIds: [oid('Parent')],
   status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI', 'REJECTED'], default: 'ACTIVE' },
-  address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'), transportStop: String,   // the child's bus stop (one of the route's stops)
+  address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'), transportStop: String,   // the child's bus stop (one of the route's stops) = pickup point
+  // Transport assignment (only students with a route and not suspended are tracked). Fee is a separate setting from using the bus.
+  transportRequired: Boolean, transportDropStop: String,   // drop point for the evening trip (blank = same as pickup)
+  transportFeeApplicable: { type: Boolean, default: true }, transportFeeAmount: Number,   // own amount (e.g. by distance); blank = route fee
+  transportStatus: { type: String, enum: ['ACTIVE', 'SUSPENDED'], default: 'ACTIVE' },
   userId: oid('User'), // the student's own app login (optional)
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
 

@@ -17,7 +17,7 @@ async function tick() {
     const count = (result.reminders?.created || 0)
       + (result.extraSessionReminders?.created || 0)
       + (result.delivery?.sent || 0)
-      + (result.bus?.driverReminders || 0) + (result.bus?.adminAlerts || 0) + (result.bus?.autoEnded || 0);
+      + (result.bus?.driverReminders || 0) + (result.bus?.adminAlerts || 0) + (result.bus?.autoEnded || 0) + (result.bus?.ackReminders || 0);
     if (count) console.log('[jobs]', JSON.stringify(result).slice(0, 300));
   } catch (error) {
     console.error('[jobs]', error.message);

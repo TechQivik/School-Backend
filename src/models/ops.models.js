@@ -63,6 +63,10 @@ export const TransportRoute = tenantModel('TransportRoute', {
   stopPoints: [{ name: String, lat: Number, lng: Number, _id: false }],
   // Trip start times ('HH:MM', India time). The server reminds the driver (5 and 10 min late) and alerts the admin (10 min late).
   morningStart: String, eveningStart: String,
+  routeNumber: String, startPoint: String, endPoint: String, distanceKm: Number, durationMin: Number,
+  status: { type: String, enum: ['ACTIVE', 'INACTIVE'], default: 'ACTIVE' },
+  // How the morning trip begins: A = driver starts at school, B = from home / parking, C = driver first comes to school to collect the vehicle
+  startWorkflow: { type: String, enum: ['FROM_SCHOOL', 'FROM_CURRENT', 'COLLECT_AT_SCHOOL'], default: 'FROM_SCHOOL' },
   runDays: { type: String, enum: ['MON_SAT', 'MON_FRI', 'EVERY_DAY'], default: 'MON_SAT' },
 });
 // One bus trip (morning to school / evening from school). The driver's phone sends GPS points; parents see the last one.
@@ -78,6 +82,10 @@ export const TransportTrip = tenantModel('TransportTrip', {
   path: [{ lat: Number, lng: Number, at: Date, _id: false }],
   scheduledAt: Date, lateMin: Number,   // the route's start time for this trip, and how late it started (minutes)
   allStopsPassedAt: Date,               // evening trip: when the last stop was passed (trip ends by itself 10 min later)
+  workflow: String,   // the route's start workflow when the trip began
+  // TO_SCHOOL_FOR_VEHICLE (driver going to school to collect the vehicle, no parent alerts) → AT_SCHOOL → VEHICLE_COLLECTED → ROUTE (pickup / drop) → COMPLETED
+  phase: { type: String, enum: ['TO_SCHOOL_FOR_VEHICLE', 'AT_SCHOOL', 'VEHICLE_COLLECTED', 'ROUTE', 'COMPLETED'], default: 'ROUTE' },
+  reachedSchoolForVehicleAt: Date, vehicleCollectedAt: Date, routeStartedAt: Date, pickupCompletedAt: Date, leftSchool: Boolean,
 }, [[{ schoolId: 1, routeId: 1, status: 1 }], [{ schoolId: 1, status: 1 }]]);
 // One scheduled trip on one day: reminders sent, and whether it started (and how late) or was missed. Used for the punctuality report.
 export const TransportCheck = tenantModel('TransportCheck', {
@@ -153,3 +161,29 @@ export const MaintenanceRequest = tenantModel('MaintenanceRequest', {
 export const EXTRA_CATEGORIES = ['SPORTS', 'ARTS', 'MUSIC', 'DANCE', 'CLUBS', 'NCC_NSS', 'COMPETITION', 'OTHER'];
 export const EXTRA_LEVELS = ['SCHOOL', 'ZONE', 'DISTRICT', 'STATE', 'NATIONAL', 'INTERNATIONAL'];
 export const ExtraCurricular = tenantModel('ExtraCurricular', { studentId: oid('Student', { required: true }), classId: oid('ClassRoom'), activity: { type: String, required: true }, category: { type: String, enum: EXTRA_CATEGORIES, default: 'OTHER' }, level: { type: String, enum: EXTRA_LEVELS, default: 'SCHOOL' }, position: String, achievement: String, date: Date, remarks: String, participatingSchool: String });
+
+// One student on one trip: arrival alert, parent's OK, and pickup / drop by the driver.
+export const TripStudent = tenantModel('TripStudent', {
+  tripId: oid('TransportTrip', { required: true }), routeId: oid('TransportRoute'), studentId: oid('Student', { required: true }),
+  studentName: String, stopName: String, direction: String, parentUserIds: [oid('User')],
+  status: { type: String, enum: ['WAITING', 'NOTIFIED', 'ACKNOWLEDGED', 'ARRIVED', 'PICKED_UP', 'DROPPED', 'MISSED'], default: 'WAITING' },
+  ackStatus: { type: String, enum: ['NONE', 'PENDING', 'ACKNOWLEDGED', 'PICKUP_COMPLETED', 'EXPIRED'], default: 'NONE' },
+  notifiedAt: Date, etaAtNotice: Number, reminders: { type: Number, default: 0 }, lastAlertAt: Date,
+  ackAt: Date, ackBy: oid('User'), arrivedAt: Date, pickedAt: Date, missedAt: Date, markedBy: oid('User'),
+}, [[{ schoolId: 1, tripId: 1, studentId: 1 }, { unique: true }], [{ schoolId: 1, studentId: 1, createdAt: -1 }]]);
+// Transport activity history (trip started, reached school, alerts, OK, pickup, drop, trip completed …)
+export const TransportEvent = tenantModel('TransportEvent', {
+  tripId: oid('TransportTrip'), routeId: oid('TransportRoute'), studentId: oid('Student'), type: { type: String, required: true },
+  at: { type: Date, default: Date.now }, userId: oid('User'), status: String, note: String,
+}, [[{ schoolId: 1, at: -1 }], [{ schoolId: 1, tripId: 1, at: 1 }]]);
+// A student's confirmed home (pickup) location — set by the parent in the app, or by the school.
+export const StudentLocation = tenantModel('StudentLocation', {
+  studentId: oid('Student', { required: true }), parentId: oid('Parent'), parentUserId: oid('User'),
+  address: String, lat: Number, lng: Number, status: { type: String, enum: ['PENDING', 'CONFIRMED'], default: 'PENDING' },
+  source: { type: String, enum: ['GPS', 'MANUAL', 'ADMIN'], default: 'MANUAL' }, confirmedAt: Date, updatedBy: oid('User'),
+}, [[{ schoolId: 1, studentId: 1 }, { unique: true }]]);
+// Every change of a student's transport assignment (route, stops, fee, status)
+export const TransportAssignment = tenantModel('TransportAssignment', {
+  studentId: oid('Student', { required: true }), at: { type: Date, default: Date.now }, changedBy: oid('User'),
+  from: Object, to: Object, note: String,
+}, [[{ schoolId: 1, studentId: 1, at: -1 }]]);

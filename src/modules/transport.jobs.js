@@ -4,7 +4,8 @@
 //  60 min late                                   → the trip is counted as missed (punctuality report).
 // Also ends trips the driver forgot to end: evening trip 10 min after the last stop, any trip after 3 hours.
 // Nothing is sent on days the route does not run (Mon–Sat by default) or on school holidays (Events → Holiday).
-import { Event, Notification, TransportCheck, TransportRoute, TransportTrip } from '../models/ops.models.js';
+import { Event, Notification, TransportCheck, TransportRoute, TransportTrip, TripStudent } from '../models/ops.models.js';
+import { logEvent, sendReminders } from './transport.alerts.js';
 import User from '../models/User.js';
 
 export const REMIND_1_MIN = 5, REMIND_2_MIN = 10, MISSED_MIN = 60, AUTO_END_AFTER_LAST_STOP_MIN = 10, MAX_TRIP_HOURS = 3;
@@ -76,7 +77,7 @@ async function holidaySchools(schoolIds, date) {
 export async function checkBusTrips(now = new Date()) {
   const out = { driverReminders: 0, adminAlerts: 0, missed: 0, autoEnded: 0 };
   const { date, dow } = istParts(now);
-  const routes = await TransportRoute.find({ driverUserId: { $ne: null }, $or: [{ morningStart: HHMM }, { eveningStart: HHMM }] })
+  const routes = await TransportRoute.find({ driverUserId: { $ne: null }, status: { $ne: 'INACTIVE' }, $or: [{ morningStart: HHMM }, { eveningStart: HHMM }] })
     .select('schoolId branchId name vehicleNo driverName driverPhone driverUserId morningStart eveningStart runDays').lean();
   const holidays = await holidaySchools([...new Set(routes.map((r) => String(r.schoolId)))], date);
 
@@ -118,9 +119,23 @@ export async function checkBusTrips(now = new Date()) {
 
   // Trips the driver forgot to end
   const tooOld = new Date(now.getTime() - MAX_TRIP_HOURS * 3600e3), lastStopDone = new Date(now.getTime() - AUTO_END_AFTER_LAST_STOP_MIN * 60000);
-  const r1 = await TransportTrip.updateMany({ status: 'ACTIVE', direction: 'FROM_SCHOOL', allStopsPassedAt: { $ne: null, $lte: lastStopDone } }, { $set: { status: 'ENDED', endedAt: now, endReason: 'AUTO_LAST_STOP' } });
-  const r2 = await TransportTrip.updateMany({ status: 'ACTIVE', startedAt: { $lte: tooOld } }, { $set: { status: 'ENDED', endedAt: now, endReason: 'AUTO_TIMEOUT' } });
-  out.autoEnded = (r1.modifiedCount || 0) + (r2.modifiedCount || 0);
+  const toEnd = [
+    ...(await TransportTrip.find({ status: 'ACTIVE', direction: 'FROM_SCHOOL', allStopsPassedAt: { $ne: null, $lte: lastStopDone } }).select('_id schoolId branchId routeId direction').lean()).map((t) => [t, 'AUTO_LAST_STOP']),
+    ...(await TransportTrip.find({ status: 'ACTIVE', startedAt: { $lte: tooOld } }).select('_id schoolId branchId routeId direction').lean()).map((t) => [t, 'AUTO_TIMEOUT']),
+  ];
+  const done = new Set();
+  for (const [t, reason] of toEnd) {
+    if (done.has(String(t._id))) continue;
+    done.add(String(t._id));
+    const r = await TransportTrip.updateOne({ _id: t._id, status: 'ACTIVE' }, { $set: { status: 'ENDED', phase: 'COMPLETED', endedAt: now, endReason: reason } });
+    if (!r.modifiedCount) continue;
+    if (t.direction === 'TO_SCHOOL') await TripStudent.updateMany({ tripId: t._id, status: { $in: ['WAITING', 'NOTIFIED', 'ACKNOWLEDGED', 'ARRIVED'] } }, { $set: { status: 'MISSED', missedAt: now } });
+    await TripStudent.updateMany({ tripId: t._id, ackStatus: 'PENDING' }, { $set: { ackStatus: 'EXPIRED' } });
+    await logEvent(t, 'TRIP_COMPLETED', { at: now, note: reason === 'AUTO_LAST_STOP' ? 'ended by itself 10 min after the last stop' : `ended by itself after ${MAX_TRIP_HOURS} hours` });
+    out.autoEnded++;
+  }
+  // "bus arriving" repeats for parents who have not tapped OK
+  out.ackReminders = await sendReminders(now).catch(() => 0);
   return out;
 }
 

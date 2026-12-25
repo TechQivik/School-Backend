@@ -8,6 +8,15 @@ const schoolSchema = new mongoose.Schema({
   address: { type: String, trim: true, default: '' },
   // school gate on the map: bus trips to school end here (set by the admin or the driver)
   location: { lat: Number, lng: Number },
+  // School bus settings (Transport settings page). Nothing about alerts / intervals is hard-coded.
+  transportSettings: {
+    alertMinutes: { type: Number, default: 10 },      // "bus arriving" when the bus is this many minutes from the stop
+    repeatMinutes: { type: Number, default: 2 },      // repeat the alert until the parent taps OK
+    maxReminders: { type: Number, default: 10 },
+    gpsIntervalSec: { type: Number, default: 5 },     // how often the driver's phone sends its location
+    notifyPickup: { type: Boolean, default: true },   // tell parents when the child is picked up / dropped
+    collectLocation: { type: Boolean, default: true },// ask parents of bus students to confirm their home location
+  },
   city: { type: String, trim: true, default: '' },
   state: { type: String, trim: true, default: '' },
   country: { type: String, trim: true, default: 'India' },

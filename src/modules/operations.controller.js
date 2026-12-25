@@ -561,17 +561,24 @@ export const generateTransportInvoices = asyncHandler(async (req, res) => {
   if (billingType === 'TERM' && !['TERM_1', 'TERM_2', 'TERM_3'].includes(term)) throw new HttpError(400, 'Choose a valid term to bill.');
   const fee = billingType === 'TERM' ? route.termFee : route.monthlyFee;
   if (!(fee > 0)) throw new HttpError(400, `Set a ${billingType === 'TERM' ? 'term' : 'monthly'} fee on this route first.`);
-  const students = await Student.find({ schoolId: req.user.schoolId, transportRouteId: route._id, status: 'ACTIVE' }).select('_id classId branchId').lean();
-  if (!students.length) throw new HttpError(400, 'No active students are assigned to this route. Choose the route on the student\'s record first.');
+  // Transport fee is separate from using the bus: a student can ride free (transportFeeApplicable = false) or pay their own amount
+  // (transportFeeAmount, e.g. by distance). Suspended / not-required students are not billed.
+  const riders = await Student.find({ schoolId: req.user.schoolId, transportRouteId: route._id, status: 'ACTIVE', transportRequired: { $ne: false }, transportStatus: { $ne: 'SUSPENDED' } })
+    .select('_id classId branchId transportFeeApplicable transportFeeAmount').lean();
+  if (!riders.length) throw new HttpError(400, 'No active students are assigned to this route. Choose the route on the student\'s record first.');
+  const students = riders.filter((s) => s.transportFeeApplicable !== false);
+  const freeRiders = riders.length - students.length;
+  if (!students.length) throw new HttpError(400, `All ${riders.length} student(s) on this route ride without a transport fee. Nothing to bill.`);
   const label = billingType === 'TERM' ? term.replace('_', ' ') : new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
   const title = `Transport fee - ${route.name} (${label})`;
   const dueDate = billingType === 'MONTHLY' ? new Date(`${month}-10T00:00:00Z`) : undefined;
   const r = await FeeInvoice.bulkWrite(students.map((st) => ({ updateOne: { filter: { studentId: st._id, routeId: route._id, title },
-    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: fee, ...(dueDate ? { dueDate } : {}), createdBy: req.user._id } }, upsert: true } })));
+    update: { $setOnInsert: { schoolId: req.user.schoolId, branchId: st.branchId, classId: st.classId, category: 'TRANSPORT', amount: st.transportFeeAmount > 0 ? st.transportFeeAmount : fee, ...(dueDate ? { dueDate } : {}), createdBy: req.user._id } }, upsert: true } })));
   const created = r.upsertedCount || 0;
   const insertedIds = Object.values(r.upsertedIds || {}).map((item) => item?._id || item);
   if (insertedIds.length) await scheduleFeeDueNotifications(await FeeInvoice.find({ _id: { $in: insertedIds } }).lean(), req.user._id, { announce: true });
-  res.json({ success: true, message: created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`, data: { created, existing: students.length - created, students: students.length } });
+  const freeNote = freeRiders ? ` ${freeRiders} student(s) ride without a transport fee and were skipped.` : '';
+  res.json({ success: true, message: (created ? `${created} transport invoice(s) created for ${label}${students.length - created ? `; ${students.length - created} already existed` : ''}. Find them under Fee invoices.` : `Nothing new: all ${students.length} invoice(s) for ${label} already exist.`) + freeNote, data: { created, existing: students.length - created, students: students.length, freeRiders } });
 });
 
 // GET /inventory/low-stock — items at or below their minimum stock

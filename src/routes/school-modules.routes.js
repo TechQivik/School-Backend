@@ -1388,6 +1388,19 @@ router.post('/transport/trips/:id/end', authorize('DRIVER', ...ADMIN), TR, TRK.e
 router.post('/transport/routes/:routeId/stop-location', authorize('DRIVER', ...ADMIN), TR, TRK.saveStopLocation);
 router.get('/transport/my-bus', authorize('PARENT', 'STUDENT'), TR, gate('view', ALL, 'TRANSPORT'), TRK.myBus);
 router.get('/transport/live', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.liveBuses);
+// trip workflow + students (driver), parent OK, settings, history, home locations, assignment history
+router.post('/transport/trips/:id/action', authorize('DRIVER', ...ADMIN), TR, TRK.tripAction);
+router.get('/transport/trips/:id/students', authorize('DRIVER', ...T), TR, TRK.tripStudents);
+router.post('/transport/trips/:id/students/:sid', authorize('DRIVER', ...ADMIN), TR, TRK.markTripStudent);
+router.post('/transport/ack', authorize('PARENT', 'STUDENT'), TR, TRK.acknowledgeAlert);
+router.get('/transport/settings', authorize(...T), TR, TRK.getSettings);
+router.put('/transport/settings', authorize(...ADMIN), TR, TRK.saveSettings);
+router.get('/transport/history', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.history);
+router.get('/transport/my-locations', authorize('PARENT', 'STUDENT'), TR, TRK.myLocations);
+router.put('/transport/my-locations/:studentId', authorize('PARENT'), TR, TRK.saveMyLocation);
+router.get('/transport/student-locations', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.studentLocations);
+router.put('/transport/student-locations/:studentId', authorize(...ADMIN), TR, TRK.saveStudentLocation);
+router.get('/transport/students/:studentId/history', authorize(...T), TR, TRK.assignmentHistory);
 
 // ---- Groups, low stock, transport invoices and certificate files (must come before the generic CRUD routers)
 router.get('/groups', authorize(...T), requireModule('STUDENTS'), gate('view', T, 'STUDENTS'), G.listGroups);
@@ -1638,7 +1651,7 @@ const defs = [
   // Sheet 24 Dec #34: Classes follow their own User roles row (CLASSES); its View or Students View can read the list (class dropdowns)
   ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra, searchFields: ['name'], searchExtra: classSearchExtra, viewAlso: 'STUDENTS' }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
-  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing), readExtra: studentReadExtra }],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop', 'transportDropStop', 'transportRequired', 'transportFeeApplicable', 'transportFeeAmount', 'transportStatus'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: async (req, student) => { await syncStudentParent(student); await TRK.recordAssignment(req, student, null); }, afterUpdate: async (req, student, existing) => { await syncStudentParent(student, existing); await TRK.recordAssignment(req, student, existing); }, readExtra: studentReadExtra }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
@@ -1662,7 +1675,7 @@ const defs = [
     },
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays', 'routeNumber', 'startPoint', 'endPoint', 'distanceKm', 'durationMin', 'status', 'startWorkflow'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'classIds', 'participatingSchool', 'description', 'gallery'), { readRoles: ALL,
