@@ -58,7 +58,22 @@ export const Period = tenantModel('Timetable', { classId: oid('ClassRoom', { req
 export const TransportRoute = tenantModel('TransportRoute', {
   name: { type: String, required: true }, vehicleNo: String, driverName: String, driverPhone: String, stops: [String],
   billingType: { type: String, enum: ['MONTHLY', 'TERM'], default: 'MONTHLY' }, monthlyFee: Number, termFee: Number,
+  // Live tracking: the driver's login, and the map place of each stop (stops = names in pick-up order)
+  driverUserId: oid('User'),
+  stopPoints: [{ name: String, lat: Number, lng: Number, _id: false }],
 });
+// One bus trip (morning to school / evening from school). The driver's phone sends GPS points; parents see the last one.
+export const TransportTrip = tenantModel('TransportTrip', {
+  routeId: oid('TransportRoute', { required: true }), driverUserId: oid('User'),
+  direction: { type: String, enum: ['TO_SCHOOL', 'FROM_SCHOOL'], required: true },
+  status: { type: String, enum: ['ACTIVE', 'ENDED'], default: 'ACTIVE' },
+  startedAt: Date, endedAt: Date, endReason: String, reachedSchoolAt: Date,
+  last: { lat: Number, lng: Number, speed: Number, heading: Number, accuracy: Number, at: Date, _id: false },
+  speedKmh: Number,              // smoothed speed used for the ETA
+  nextStopIndex: { type: Number, default: 0 },
+  passedStops: [String], alertedStops: [String],
+  path: [{ lat: Number, lng: Number, at: Date, _id: false }],
+}, [[{ schoolId: 1, routeId: 1, status: 1 }], [{ schoolId: 1, status: 1 }]]);
 export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });

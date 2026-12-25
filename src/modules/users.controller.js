@@ -109,7 +109,8 @@ async function childrenByUser(schoolId, users) {
 // For PARENT, `studentIds` links the login to their children; for STUDENT, `studentIds` holds the one student record.
 export const createSchoolUser = asyncHandler(async (req, res) => {
   const { name, email, password, role, branchId, phone, studentIds, teacherId } = req.body || {};
-  if (!['TEACHER', 'PARENT', 'STUDENT'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT or STUDENT.');
+  // DRIVER: bus driver login for live tracking (mobile app only; sees only his route)
+  if (!['TEACHER', 'PARENT', 'STUDENT', 'DRIVER'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT, STUDENT or DRIVER.');
   if (!name || !email || !password || String(password).length < 10) throw new HttpError(400, 'name, email and a 10+ char password are required.');
   if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
   const selectedBranchId = branchId || req.user.branchId;

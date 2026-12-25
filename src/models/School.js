@@ -6,6 +6,8 @@ const schoolSchema = new mongoose.Schema({
   email: { type: String, lowercase: true, trim: true, default: '' },
   phone: { type: String, trim: true, default: '' },
   address: { type: String, trim: true, default: '' },
+  // school gate on the map: bus trips to school end here (set by the admin or the driver)
+  location: { lat: Number, lng: Number },
   city: { type: String, trim: true, default: '' },
   state: { type: String, trim: true, default: '' },
   country: { type: String, trim: true, default: 'India' },

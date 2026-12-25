@@ -32,7 +32,7 @@ export const Student = tenantModel('Student', {
   classId: oid('ClassRoom', { required: true }), rollNo: String,
   parentIds: [oid('Parent')],
   status: { type: String, enum: ['ACTIVE', 'TC_ISSUED', 'ALUMNI'], default: 'ACTIVE' },
-  address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'),
+  address: String, bloodGroup: String, photoUrl: String, transportRouteId: oid('TransportRoute'), transportStop: String,   // the child's bus stop (one of the route's stops)
   userId: oid('User'), // the student's own app login (optional)
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
 

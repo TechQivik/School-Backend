@@ -16,6 +16,7 @@ import { loadFamily, ownsStudent } from '../utils/family.js';
 import * as AI from '../ai/ai.controller.js';
 import * as LEARN from '../ai/learn.controller.js';
 import * as CHAT from '../modules/chat.controller.js';
+import * as TRK from '../modules/transport.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -1306,6 +1307,17 @@ async function maintenanceBeforeCreate(req, data) {
   return { data, branchId };
 }
 
+// ---- Bus live tracking (driver app, parents, admin live map) — before the generic CRUD routers
+const TR = requireModule('TRANSPORT');
+router.get('/transport/map-config', authorize(...ALL, 'DRIVER'), TR, TRK.mapConfig);
+router.get('/transport/driver', authorize('DRIVER'), TR, TRK.driverHome);
+router.post('/transport/trips', authorize('DRIVER'), TR, TRK.startTrip);
+router.post('/transport/trips/:id/locations', authorize('DRIVER'), TR, TRK.addLocations);
+router.post('/transport/trips/:id/end', authorize('DRIVER', ...ADMIN), TR, TRK.endTrip);
+router.post('/transport/routes/:routeId/stop-location', authorize('DRIVER', ...ADMIN), TR, TRK.saveStopLocation);
+router.get('/transport/my-bus', authorize('PARENT', 'STUDENT'), TR, gate('view', ALL, 'TRANSPORT'), TRK.myBus);
+router.get('/transport/live', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.liveBuses);
+
 // ---- Groups, low stock, transport invoices and certificate files (must come before the generic CRUD routers)
 router.get('/groups', authorize(...T), requireModule('STUDENTS'), gate('view', T, 'STUDENTS'), G.listGroups);
 router.post('/groups', authorize(...ADMIN), requireModule('STUDENTS'), gate('create', ADMIN, 'STUDENTS'), G.createGroup);
@@ -1332,13 +1344,30 @@ const transportFeeForType = (data) => {
   if (!Number.isFinite(fee) || fee < 0) throw new HttpError(400, `Enter a valid ${billingType === 'TERM' ? 'term' : 'monthly'} fee.`);
   return billingType;
 };
-const transportBeforeCreate = async (_req, data) => {
+// Live tracking fields: the driver login must be a DRIVER of this school; stop places must be real map points of this route's stops.
+async function checkTracking(req, data, stops) {
+  if ('driverUserId' in data) {
+    if (!data.driverUserId) data.driverUserId = null;
+    else if (!mongoose.isValidObjectId(data.driverUserId) || !(await User.exists({ _id: data.driverUserId, schoolId: req.user.schoolId, role: 'DRIVER' }))) throw new HttpError(400, 'Choose a driver login (User accounts → role Driver).');
+  }
+  if ('stopPoints' in data) {
+    const names = new Set((stops || []).map((x) => String(x).trim().toLowerCase()));
+    data.stopPoints = (Array.isArray(data.stopPoints) ? data.stopPoints : [])
+      .filter((p) => p && names.has(String(p.name || '').trim().toLowerCase()) && Number.isFinite(+p.lat) && Number.isFinite(+p.lng) && Math.abs(+p.lat) <= 90 && Math.abs(+p.lng) <= 180)
+      .map((p) => ({ name: String(p.name).trim(), lat: +p.lat, lng: +p.lng }));
+  }
+}
+const transportBeforeCreate = async (req, data) => {
   const billingType = transportFeeForType(data);
+  await checkTracking(req, data, data.stops);
   return { data: { ...data, billingType } };
 };
-const transportBeforeUpdate = async (_req, patch, existing) => {
+const transportBeforeUpdate = async (req, patch, existing) => {
   const merged = { ...existing, ...patch, billingType: patch.billingType || existing.billingType || 'MONTHLY' };
   transportFeeForType(merged);
+  await checkTracking(req, patch, merged.stops);
+  // a renamed / removed stop drops its saved place
+  if ('stops' in patch && !('stopPoints' in patch)) { const p = { stopPoints: existing.stopPoints || [] }; await checkTracking(req, p, merged.stops); patch.stopPoints = p.stopPoints; }
   return { ...patch, billingType: merged.billingType };
 };
 const addTransportFeeSummaries = async (req, routes) => {
@@ -1524,7 +1553,7 @@ const defs = [
   // Sheet 24 Dec #34: Classes follow their own User roles row (CLASSES); its View or Students View can read the list (class dropdowns)
   ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra, searchFields: ['name'], searchExtra: classSearchExtra, viewAlso: 'STUDENTS' }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
-  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing), readExtra: studentReadExtra }],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: (_req, student) => syncStudentParent(student), afterUpdate: (_req, student, existing) => syncStudentParent(student, existing), readExtra: studentReadExtra }],
   ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
@@ -1548,7 +1577,7 @@ const defs = [
     },
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'description', 'gallery'), { readRoles: ALL,
