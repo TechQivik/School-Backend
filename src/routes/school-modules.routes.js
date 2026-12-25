@@ -19,6 +19,7 @@ import * as CHAT from '../modules/chat.controller.js';
 import * as TRK from '../modules/transport.controller.js';
 import * as FT from '../modules/features.controller.js';
 import * as WS from '../modules/website.controller.js';
+import * as WSAI from '../modules/website.ai.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -408,6 +409,10 @@ router.delete('/website/media/:id', ...WSA, WS.deleteMedia);
 router.get('/website/enquiries', ...WSA, WS.listEnquiries);
 router.put('/website/enquiries/:id', ...WSA, WS.updateEnquiry);
 router.post('/website/enquiries/:id/convert', ...WSA, WS.convertEnquiry);
+router.post('/website/ai/section', ...WSA, WSAI.aiSection);
+router.post('/website/ai/page', ...WSA, WSAI.aiPage);
+router.post('/website/ai/template', ...WSA, WSAI.aiTemplate);
+router.post('/website/ai/seo', ...WSA, WSAI.aiSeo);
 router.get('/ai/insights', authorize(...T), FT.insights);
 
 // AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.

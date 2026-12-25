@@ -16,6 +16,7 @@ const websiteSchema = new Schema({
   seo: { title: String, description: String, image: String, gaId: String, keywords: String },
   social: { facebook: String, instagram: String, youtube: String, x: String, linkedin: String, whatsapp: String },
   contact: { address: String, phone: String, email: String, mapQuery: String, hours: String },
+  aiProfile: { about: String, updatedAt: Date },   // what the school wrote about itself, used by the AI helpers
   publishedAt: Date, publishedBy: id('User'),
 }, { timestamps: true });
 

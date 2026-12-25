@@ -539,3 +539,9 @@ export const publicEnquiry = asyncHandler(async (req, res) => {
   if (admins.length && branch) await Notification.create({ schoolId: r.school._id, branchId: branch._id, title: type === 'ADMISSION' ? 'New admission enquiry (website)' : 'New message from the website', body: `${name} · ${phone}${b.className ? ` · ${str(b.className, 40)}` : ''}`, audience: 'TARGETED', recipientUserIds: admins.map((a) => a._id), fromDate: new Date(), source: 'WEBSITE' }).catch(() => {});
   ok(res, {}, 'Thank you. We will contact you soon.', 201);
 });
+
+// Used by the website AI helpers (website.ai.js)
+export const catalogFor = catalog;
+export const cleanSectionsFor = cleanSections;
+export const templateStateFor = templateState;
+export const accessFor = accessOf;
