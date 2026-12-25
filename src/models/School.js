@@ -8,6 +8,12 @@ const schoolSchema = new mongoose.Schema({
   address: { type: String, trim: true, default: '' },
   // school gate on the map: bus trips to school end here (set by the admin or the driver)
   location: { lat: Number, lng: Number },
+  udiseCode: String,   // 11-digit UDISE+ school code (shown on the UDISE+ export)
+  onlineAdmission: { enabled: { type: Boolean, default: false }, note: String, classes: [String], lastNo: { type: Number, default: 0 } },
+  idCardDesign: Object,   // chosen ID card / hall ticket design (theme, colours, layout, fields)
+  whatsapp: { enabled: { type: Boolean, default: false }, template: { type: String, default: 'school_alert' }, language: { type: String, default: 'en' },
+    events: { type: [String], default: ['ATTENDANCE', 'FEE_INVOICE', 'FEE_DUE', 'TRANSPORT', 'RESULTS', 'NOTICE'] }, dailyLimit: { type: Number, default: 1000 } },
+  privacy: { contactName: String, contactEmail: String, contactPhone: String, retentionYears: { type: Number, default: 3 }, extraText: String, version: { type: String, default: '1.0' } },
   // School bus settings (Transport settings page). Nothing about alerts / intervals is hard-coded.
   transportSettings: {
     alertMinutes: { type: Number, default: 10 },      // "bus arriving" when the bus is this many minutes from the stop

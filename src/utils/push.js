@@ -1,3 +1,4 @@
+import { whatsappNotice } from './whatsapp.js';
 // Phone notifications through Firebase Cloud Messaging (HTTP v1 API).
 //
 // Needs three Cloudflare secrets from the Firebase service-account key file:
@@ -205,6 +206,7 @@ export async function deliverDueNotifications(filter = {}) {
     try {
       const users = (await recipientsOf(n)).map(String).filter((id) => id !== String(n.createdBy || ''));
       const r = await sendToUsers(users, { title: n.title, body: n.body || '', data: { url: screenFor(n), notificationId: n._id, source: n.source || 'NOTICE' } });
+      whatsappNotice(n.schoolId, users, { title: n.title, body: n.body || '', source: n.source || 'NOTICE' }).catch(() => {});   // WhatsApp copy if the school switched it on
       pushed += r.sent;
       // Nobody had a registered phone yet: try again later (e.g. right after a parent installs the app and allows
       // notifications), as long as the notice is still recent. Sent to at least one phone = done.

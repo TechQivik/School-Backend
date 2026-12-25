@@ -38,6 +38,11 @@ export const Student = tenantModel('Student', {
   transportFeeApplicable: { type: Boolean, default: true }, transportFeeAmount: Number,   // own amount (e.g. by distance); blank = route fee
   transportStatus: { type: String, enum: ['ACTIVE', 'SUSPENDED'], default: 'ACTIVE' },
   userId: oid('User'), // the student's own app login (optional)
+  // Government records (UDISE+ / APAAR). Aadhaar is never stored in full: only the last 4 digits.
+  apaarId: String, penNo: String, aadhaarLast4: String, motherName: String, fatherName: String,
+  socialCategory: { type: String, enum: ['GENERAL', 'SC', 'ST', 'OBC', 'EWS', ''] }, religion: String, motherTongue: String,
+  cwsn: Boolean, disabilityType: String, bpl: Boolean, minority: Boolean, nationality: String, admissionDate: Date, previousSchool: String,
+  faceDescriptor: { type: [Number], select: false },   // face attendance: 128 numbers made on the phone from the profile photo (not the photo itself)
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
 
 export const Teacher = tenantModel('Teacher', {
@@ -48,6 +53,11 @@ export const Teacher = tenantModel('Teacher', {
   guardianName: String, guardianPhone: String, maritalStatus: { type: String, enum: ['MARRIED', 'UNMARRIED'] },
   employmentStatus: { type: String, enum: ['WORKING', 'NOTICE_PERIOD', 'RELIEVED'], default: 'WORKING' }, noticePeriodDays: { type: Number, min: 0 },
   basicSalary: { type: Number, default: 0 }, salaryAllowances: { type: Number, default: 0 }, salaryDeductions: { type: Number, default: 0 }, userId: oid('User'),
+  // Payroll (standard): allowances, statutory deductions and bank details for the payslip
+  hra: { type: Number, default: 0 }, da: { type: Number, default: 0 }, pfApplicable: { type: Boolean, default: false }, esiApplicable: { type: Boolean, default: false },
+  professionalTax: { type: Number, default: 0 }, tdsMonthly: { type: Number, default: 0 },
+  bankName: String, bankAccountNo: String, ifsc: String, pan: String, uan: String, esiNo: String,
+  faceDescriptor: { type: [Number], select: false },
 }, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
 export const TeacherDocument = tenantModel('TeacherDocument', {
   teacherId: oid('Teacher', { required: true }),
@@ -64,6 +74,9 @@ export const Parent = tenantModel('Parent', {
 export const Admission = tenantModel('Admission', {
   applicantName: { type: String, required: true }, photoUrl: String, dob: Date, appliedClass: String, appliedGroup: String,
   parentName: String, parentOccupation: String, guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
+  // online application form
+  applicationNo: String, gender: String, email: String, address: String, previousSchool: String, motherName: String, fatherName: String, apaarId: String, remarks: String,
+  consentAt: Date, consentVersion: String, consentIp: String,
   status: { type: String, enum: ['APPLIED', 'SHORTLISTED', 'APPROVED', 'REJECTED', 'ENROLLED'], default: 'APPLIED' },
   studentId: oid('Student'),
 });

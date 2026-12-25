@@ -12,6 +12,7 @@ import branchRoutes from './routes/branch.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import { deliverDueNotifications, pushAfterChanges } from './utils/push.js';
 import { checkBusTrips } from './modules/transport.jobs.js';
+import publicRoutes from './routes/public.routes.js';
 import { createUpcomingPeriodReminders } from './utils/timetableNotifications.js';
 import { createUpcomingExtraSessionReminders } from './utils/extraSessionNotifications.js';
 import { runDueFinanceRecurring } from './controllers/platform-finance.controller.js';
@@ -70,6 +71,7 @@ app.use('/api/v1/modules', moduleRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/branches', branchRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/public', publicRoutes);   // online admission form + privacy notice (no login)
 app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterChanges: sends new notices to phones (utils/push.js)
 /** Every minute: class / session reminders and notices whose From date has come. */
 export async function runDueJobs() {

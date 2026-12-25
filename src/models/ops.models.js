@@ -94,7 +94,8 @@ export const TransportCheck = tenantModel('TransportCheck', {
   driverUserId: oid('User'), driverReminders: { type: Number, default: 0 }, adminAlertAt: Date,
   tripId: oid('TransportTrip'), startedAt: Date, lateMin: Number, missed: { type: Boolean, default: false },
 }, [[{ schoolId: 1, routeId: 1, date: 1, direction: 1 }, { unique: true }], [{ schoolId: 1, date: 1 }]]);
-export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
+export const Payroll = tenantModel('Payroll', { teacherId: oid('Teacher', { required: true }), teacherName: String, staffId: String, monthDays: Number, month: { type: String, required: true }, basic: Number, allowances: { type: Number, default: 0 }, deductions: { type: Number, default: 0 }, lopDays: { type: Number, default: 0 }, net: Number,
+  hra: Number, da: Number, otherAllowances: Number, gross: Number, earned: Number, paidDays: Number, pf: Number, esi: Number, pt: Number, tds: Number, totalDeductions: Number, employerPf: Number, employerEsi: Number, paidAt: Date, designation: String, status: { type: String, enum: ['DRAFT', 'PAID'], default: 'DRAFT' } },
   [[{ schoolId: 1, teacherId: 1, month: 1 }, { unique: true }]]);
 export const InventoryItem = tenantModel('InventoryItem', { name: { type: String, required: true }, category: String, quantity: { type: Number, default: 0 }, minStock: { type: Number, default: 0 }, unit: String });
 // type HOLIDAY marks school holidays (shown on the parents' calendar and attendance); endDate for events that run several days.

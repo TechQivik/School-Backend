@@ -17,6 +17,7 @@ import * as AI from '../ai/ai.controller.js';
 import * as LEARN from '../ai/learn.controller.js';
 import * as CHAT from '../modules/chat.controller.js';
 import * as TRK from '../modules/transport.controller.js';
+import * as FT from '../modules/features.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -352,7 +353,37 @@ router.post('/fee-structures/:id/generate', authorize(...ADMIN), requireModule('
 router.get('/fee-invoices/:id/pdf', requireModule('FEES'), gate('view', ALL, 'FEES'), C.invoicePdf);
 router.post('/fee-invoices/:id/pay', authorize(...ADMIN), requireModule('FEES'), C.recordPayment);
 router.get('/fee-dues', authorize(...ADMIN), requireModule('FEES'), C.feeDues);
-router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), C.runPayroll);
+router.post('/payroll/run', authorize(...ADMIN), requireModule('PAYROLL'), FT.runPayroll);
+router.post('/payroll/mark-paid', authorize(...ADMIN), requireModule('PAYROLL'), FT.markMonthPaid);
+router.get('/payroll/register.xlsx', authorize(...ADMIN), requireModule('PAYROLL'), FT.payrollRegister);
+router.get('/payroll/mine', authorize('TEACHER', ...ADMIN), FT.myPayslips);
+router.get('/payroll/:id/payslip.pdf', authorize('TEACHER', ...ADMIN), FT.payslipPdf);
+// ---- new features (sheet 25 Dec): UDISE+ / APAAR, DPDP, ID cards & hall tickets, QR + face attendance, WhatsApp, AI insights
+router.get('/feature-settings', authorize(...ADMIN), FT.getFeatureSettings);
+router.put('/feature-settings', authorize(...ADMIN), FT.saveFeatureSettings);
+router.get('/udise/export.csv', authorize(...ADMIN), FT.udiseExport);
+router.get('/udise/check', authorize(...T), FT.udiseCheck);
+router.get('/privacy/policy', authorize(...ALL), FT.privacyPolicy);
+router.get('/privacy/consent', authorize(...ALL), FT.consentStatus);
+router.post('/privacy/consent', authorize('PARENT', 'STUDENT'), FT.acceptConsent);
+router.post('/privacy/withdraw', authorize('PARENT', 'STUDENT'), FT.withdrawConsent);
+router.get('/privacy/my-data', authorize('PARENT', 'STUDENT'), FT.myData);
+router.post('/privacy/requests', authorize('PARENT', 'STUDENT'), FT.createDataRequest);
+router.get('/privacy/requests', authorize(...ALL), FT.listDataRequests);
+router.put('/privacy/requests/:id', authorize(...ADMIN), FT.updateDataRequest);
+router.get('/id-cards', authorize(...T), FT.idCards);
+router.put('/id-cards/design', authorize(...ADMIN), FT.saveCardDesign);
+router.post('/id-cards/ai-design', authorize(...ADMIN), FT.aiCardDesign);
+router.get('/hall-tickets', authorize(...T), FT.hallTickets);
+router.get('/my-id-cards', authorize(...ALL), FT.myIdCards);
+router.post('/attendance/resolve', authorize(...T), FT.resolveCode);
+router.post('/attendance/gate-scan', authorize(...T), FT.gateScan);
+router.put('/face/:kind/:id', authorize(...T), FT.saveFace);
+router.get('/face/class/:classId', authorize(...T), FT.classFaces);
+router.post('/whatsapp/test', authorize(...ADMIN), FT.whatsappTestSend);
+router.get('/whatsapp/log', authorize(...ADMIN), FT.whatsappLog);
+router.get('/qr.svg', FT.qrPicture);
+router.get('/ai/insights', authorize(...T), FT.insights);
 
 // AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.
 const aiGate = [authorize(...ALL), requireModule('AI_ASSISTANT'), gate('create', ALL, 'AI_ASSISTANT')];
@@ -954,8 +985,9 @@ function studentRequired(d) {
   if (!d.dob) throw new HttpError(400, 'Date of birth is required.');
   if (!['MALE', 'FEMALE', 'OTHER'].includes(d.gender)) throw new HttpError(400, 'Gender is required.');
 }
-const studentBeforeCreate = async (_req, data) => { data.status ||= 'ACTIVE'; studentRequired(data); validateProfileImage(data.photoUrl); validateStudentParent(data); return { data }; };
-const studentBeforeUpdate = async (_req, patch, existing) => {
+const studentBeforeCreate = async (req, data) => { data.status ||= 'ACTIVE'; studentRequired(data); validateProfileImage(data.photoUrl); validateStudentParent(data); await FT.checkGovIds(req, data); return { data }; };
+const studentBeforeUpdate = async (req, patch, existing) => {
+  await FT.checkGovIds(req, patch, existing);
   // Older students saved without DOB / gender: only checked when those fields are edited.
   for (const k of ['status', 'dob', 'gender']) if (k in patch && !patch[k]) throw new HttpError(400, `${{ status: 'Status', dob: 'Date of birth', gender: 'Gender' }[k]} is required.`);
   if ('photoUrl' in patch) validateProfileImage(patch.photoUrl); validateStudentParent({ ...existing, ...patch }); return patch;
@@ -1658,8 +1690,8 @@ const defs = [
   // Sheet 24 Dec #34: Classes follow their own User roles row (CLASSES); its View or Students View can read the list (class dropdowns)
   ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra, searchFields: ['name'], searchExtra: classSearchExtra, viewAlso: 'STUDENTS' }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
-  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop', 'transportDropStop', 'transportRequired', 'transportFeeApplicable', 'transportFeeAmount', 'transportStatus'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: async (req, student) => { await syncStudentParent(student); await TRK.recordAssignment(req, student, null); }, afterUpdate: async (req, student, existing) => { await syncStudentParent(student, existing); await TRK.recordAssignment(req, student, existing); }, readExtra: studentReadExtra }],
-  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
+  ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop', 'transportDropStop', 'transportRequired', 'transportFeeApplicable', 'transportFeeAmount', 'transportStatus', 'apaarId', 'penNo', 'aadhaarLast4', 'motherName', 'fatherName', 'socialCategory', 'religion', 'motherTongue', 'cwsn', 'disabilityType', 'bpl', 'minority', 'nationality', 'admissionDate', 'previousSchool'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: async (req, student) => { await syncStudentParent(student); await TRK.recordAssignment(req, student, null); }, afterUpdate: async (req, student, existing) => { await syncStudentParent(student, existing); await TRK.recordAssignment(req, student, existing); }, readExtra: studentReadExtra }],
+  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId', 'hra', 'da', 'pfApplicable', 'esiApplicable', 'professionalTax', 'tdsMonthly', 'bankName', 'bankAccountNo', 'ifsc', 'pan', 'uan', 'esiNo'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),
@@ -1683,7 +1715,7 @@ const defs = [
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays', 'routeNumber', 'startPoint', 'endPoint', 'distanceKm', 'durationMin', 'status', 'startWorkflow'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
-  ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
+  ['payroll', O.Payroll, 'PAYROLL', f('basic', 'hra', 'da', 'otherAllowances', 'allowances', 'deductions', 'lopDays', 'pt', 'tds', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: FT.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'classIds', 'participatingSchool', 'description', 'gallery'), { readRoles: ALL,
     beforeCreate: eventBeforeCreate, beforeUpdate: eventBeforeUpdate }],
