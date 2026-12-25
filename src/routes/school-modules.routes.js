@@ -18,6 +18,7 @@ import * as LEARN from '../ai/learn.controller.js';
 import * as CHAT from '../modules/chat.controller.js';
 import * as TRK from '../modules/transport.controller.js';
 import * as FT from '../modules/features.controller.js';
+import * as WS from '../modules/website.controller.js';
 import * as RP from '../controllers/reports.controller.js';
 import * as ST from '../controllers/settings.controller.js';
 import * as RL from '../controllers/roles.controller.js';
@@ -233,11 +234,11 @@ router.get('/tenant', async (req, res, next) => { try {
   const modules = [...req.tenant.modules];
   const [rows, school] = await Promise.all([
     Module.find({ key: { $in: modules }, isActive: true, isDeleted: false }).select('key name screens').lean(),
-    School.findById(req.user.schoolId).select('name theme branding logoUrl').lean(),
+    School.findById(req.user.schoolId).select('name theme branding logoUrl websiteAccess').lean(),
   ]);
   const moduleLabels = Object.fromEntries(rows.map(({ key, name }) => [key, name]));
   const moduleScreens = Object.fromEntries(rows.map(({ key, screens }) => [key, (screens || []).filter((screen) => screen.isActive)]));
-  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', theme: school?.theme || 'BLUE', branding: school?.branding || {}, logoUrl: school?.logoUrl || '', endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
+  res.json({ success: true, data: { modules, moduleLabels, moduleScreens, schoolName: school?.name || '', website: { enabled: !!school?.websiteAccess?.enabled, type: school?.websiteAccess?.type || 'STATIC' }, theme: school?.theme || 'BLUE', branding: school?.branding || {}, logoUrl: school?.logoUrl || '', endDate: req.tenant.subscription.endDate, permissions: await effectiveMatrix(req.user.role, req.user.schoolId, req.user._id) } });
 } catch (e) { next(e); } });
 
 // Users & roles
@@ -383,6 +384,30 @@ router.get('/face/class/:classId', authorize(...T), FT.classFaces);
 router.post('/whatsapp/test', authorize(...ADMIN), FT.whatsappTestSend);
 router.get('/whatsapp/log', authorize(...ADMIN), FT.whatsappLog);
 router.get('/qr.svg', FT.qrPicture);
+// School Website Builder (School Admin; the Super Admin turns it on per school)
+const WSA = [authorize(...ADMIN), WS.requireWebsite];
+router.get('/website', ...WSA, WS.getWebsite);
+router.put('/website/settings', ...WSA, WS.saveSettings);
+router.post('/website/template', ...WSA, WS.chooseTemplate);
+router.put('/website/menus', ...WSA, WS.saveMenus);
+router.post('/website/publish', ...WSA, WS.publishSite);
+router.post('/website/offline', ...WSA, WS.takeOffline);
+router.put('/website/pages-order', ...WSA, WS.reorderPages);
+router.post('/website/pages', ...WSA, WS.createPage);
+router.get('/website/pages/:id', ...WSA, WS.getPage);
+router.put('/website/pages/:id', ...WSA, WS.updatePage);
+router.delete('/website/pages/:id', ...WSA, WS.deletePage);
+router.post('/website/pages/:id/publish', ...WSA, WS.publishPage);
+router.post('/website/pages/:id/unpublish', ...WSA, WS.unpublishPage);
+router.post('/website/pages/:id/home', ...WSA, WS.setHome);
+router.get('/website/pages/:id/preview', ...WSA, WS.previewLink);
+router.get('/website/media', ...WSA, WS.listMedia);
+router.post('/website/media', ...WSA, WS.uploadMedia);
+router.put('/website/media/:id', ...WSA, WS.updateMedia);
+router.delete('/website/media/:id', ...WSA, WS.deleteMedia);
+router.get('/website/enquiries', ...WSA, WS.listEnquiries);
+router.put('/website/enquiries/:id', ...WSA, WS.updateEnquiry);
+router.post('/website/enquiries/:id/convert', ...WSA, WS.convertEnquiry);
 router.get('/ai/insights', authorize(...T), FT.insights);
 
 // AI features (plan module AI_ASSISTANT). Parents/students only ever get their own child's data.
@@ -1691,7 +1716,7 @@ const defs = [
   ['classes', A.ClassRoom, 'CLASSES', f('name', 'section', 'board', 'academicYearId', 'classTeacherId', 'capacity', 'group'), { beforeCreate: classBeforeCreate, beforeUpdate: classBeforeUpdate, readExtra: classReadExtra, searchFields: ['name'], searchExtra: classSearchExtra, viewAlso: 'STUDENTS' }],
   ['subjects', A.Subject, 'STUDENTS', f('name', 'code', 'classId', 'teacherId', 'maxMarks'), { beforeCreate: subjectBeforeCreate, beforeUpdate: subjectBeforeUpdate }],
   ['students', A.Student, 'STUDENTS', f('admissionNo', 'name', 'parentName', 'parentOccupation', 'guardianName', 'parentPhone', 'dob', 'gender', 'classId', 'rollNo', 'status', 'address', 'bloodGroup', 'photoUrl', 'transportRouteId', 'transportStop', 'transportDropStop', 'transportRequired', 'transportFeeApplicable', 'transportFeeAmount', 'transportStatus', 'apaarId', 'penNo', 'aadhaarLast4', 'motherName', 'fatherName', 'socialCategory', 'religion', 'motherTongue', 'cwsn', 'disabilityType', 'bpl', 'minority', 'nationality', 'admissionDate', 'previousSchool'), { writeRoles: ['SCHOOL_ADMIN', 'TEACHER'], updateRoles: ['SCHOOL_ADMIN', 'TEACHER'], deleteRoles: ['SCHOOL_ADMIN', 'TEACHER'], readRoles: ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'], searchFields: ['name', 'admissionNo', 'parentName', 'parentPhone'], beforeCreate: studentBeforeCreate, beforeUpdate: studentBeforeUpdate, afterCreate: async (req, student) => { await syncStudentParent(student); await TRK.recordAssignment(req, student, null); }, afterUpdate: async (req, student, existing) => { await syncStudentParent(student, existing); await TRK.recordAssignment(req, student, existing); }, readExtra: studentReadExtra }],
-  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId', 'hra', 'da', 'pfApplicable', 'esiApplicable', 'professionalTax', 'tdsMonthly', 'bankName', 'bankAccountNo', 'ifsc', 'pan', 'uan', 'esiNo'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
+  ['teachers', A.Teacher, 'TEACHERS', f('name', 'staffId', 'staffCategory', 'photoUrl', 'phone', 'email', 'qualification', 'joiningDate', 'experienceYears', 'previousInstitutionCertificates', 'guardianName', 'guardianPhone', 'maritalStatus', 'employmentStatus', 'noticePeriodDays', 'basicSalary', 'salaryAllowances', 'salaryDeductions', 'userId', 'hra', 'da', 'pfApplicable', 'esiApplicable', 'professionalTax', 'tdsMonthly', 'bankName', 'bankAccountNo', 'ifsc', 'pan', 'uan', 'esiNo', 'showOnWebsite', 'websiteRole', 'websiteOrder'), { searchFields: ['name', 'staffId'], beforeCreate: teacherBeforeCreate, beforeUpdate: teacherBeforeUpdate }],
   ['parents', A.Parent, 'PARENTS', f('name', 'phone', 'email', 'password', 'occupation', 'guardianName', 'studentIds', 'userId'), {
     searchFields: ['name', 'phone'], beforeCreate: parentBeforeCreate, afterCreate: (_req, parent) => syncParentStudents(parent),
     beforeUpdate: parentBeforeUpdate, afterUpdate: (_req, parent) => syncParentStudents(parent),

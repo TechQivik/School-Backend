@@ -12,6 +12,7 @@ import User from '../models/User.js';
 import HttpError from '../utils/httpError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { publicPrivacyPolicy } from '../modules/features.controller.js';
+import * as WS from '../modules/website.controller.js';
 
 const router = Router();
 const submitLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, validate: { trustProxy: false }, message: { success: false, message: 'Too many applications from this network. Please try again later.' } });
@@ -70,4 +71,14 @@ router.post('/admission/:code', submitLimit, asyncHandler(async (req, res) => {
 }));
 
 router.get('/privacy/:code', publicPrivacyPolicy);
+// School websites (public, no login): /site/<code> on the website portal reads these.
+const enquiryLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, validate: { trustProxy: false }, message: { success: false, message: 'Too many messages from this network. Please try again later.' } });
+router.get('/site/:code', WS.publicSite);
+router.get('/site/:code/page', WS.publicPage);
+router.get('/site/:code/page/:slug', WS.publicPage);
+router.post('/site/:code/enquiry', enquiryLimit, WS.publicEnquiry);
+router.get('/site-media/:id', WS.publicMedia);
+router.get('/site-photo/:kind/:id/:i', WS.publicPhoto);
+router.get('/site-photo/:kind/:id', WS.publicPhoto);
+
 export default router;

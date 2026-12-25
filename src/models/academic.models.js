@@ -58,6 +58,7 @@ export const Teacher = tenantModel('Teacher', {
   professionalTax: { type: Number, default: 0 }, tdsMonthly: { type: Number, default: 0 },
   bankName: String, bankAccountNo: String, ifsc: String, pan: String, uan: String, esiNo: String,
   faceDescriptor: { type: [Number], select: false },
+  showOnWebsite: { type: Boolean, default: false }, websiteRole: String, websiteOrder: Number,   // school website Faculty section
 }, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
 export const TeacherDocument = tenantModel('TeacherDocument', {
   teacherId: oid('Teacher', { required: true }),
@@ -73,7 +74,7 @@ export const Parent = tenantModel('Parent', {
 
 export const Admission = tenantModel('Admission', {
   applicantName: { type: String, required: true }, photoUrl: String, dob: Date, appliedClass: String, appliedGroup: String,
-  parentName: String, parentOccupation: String, guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE'], default: 'OFFLINE' },
+  parentName: String, parentOccupation: String, guardianName: String, phone: String, source: { type: String, enum: ['OFFLINE', 'ONLINE', 'WEBSITE'], default: 'OFFLINE' },
   // online application form
   applicationNo: String, gender: String, email: String, address: String, previousSchool: String, motherName: String, fatherName: String, apaarId: String, remarks: String,
   consentAt: Date, consentVersion: String, consentIp: String,

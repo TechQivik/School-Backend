@@ -13,6 +13,11 @@ const schoolSchema = new mongoose.Schema({
   idCardDesign: Object,   // chosen ID card / hall ticket design (theme, colours, layout, fields)
   whatsapp: { enabled: { type: Boolean, default: false }, template: { type: String, default: 'school_alert' }, language: { type: String, default: 'en' },
     events: { type: [String], default: ['ATTENDANCE', 'FEE_INVOICE', 'FEE_DUE', 'TRANSPORT', 'RESULTS', 'NOTICE'] }, dailyLimit: { type: Number, default: 1000 } },
+  // School Website Builder – set by the Super Admin (who may use it, which type, limits, premium access).
+  websiteAccess: { enabled: { type: Boolean, default: false }, type: { type: String, enum: ['STATIC', 'DYNAMIC'], default: 'STATIC' },
+    maxPages: { type: Number, default: 10 }, extraPages: { type: Number, default: 0 }, premiumTemplates: { type: Boolean, default: false },
+    premiumComponents: { type: Boolean, default: false }, allowedTemplates: [String], mediaLimitMb: { type: Number, default: 100 },
+    customDomain: { type: String, default: '' }, priceNote: { type: String, default: '' }, enabledAt: Date },
   privacy: { contactName: String, contactEmail: String, contactPhone: String, retentionYears: { type: Number, default: 3 }, extraText: String, version: { type: String, default: '1.0' } },
   // School bus settings (Transport settings page). Nothing about alerts / intervals is hard-coded.
   transportSettings: {
