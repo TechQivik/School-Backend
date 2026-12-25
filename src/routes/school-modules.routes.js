@@ -1346,6 +1346,12 @@ const transportFeeForType = (data) => {
 };
 // Live tracking fields: the driver login must be a DRIVER of this school; stop places must be real map points of this route's stops.
 async function checkTracking(req, data, stops) {
+  // school gate place pinned on the website map (kept on the school, used by every route)
+  if ('schoolLocation' in data) {
+    const loc = data.schoolLocation; delete data.schoolLocation;
+    if (loc && Number.isFinite(+loc.lat) && Number.isFinite(+loc.lng) && Math.abs(+loc.lat) <= 90 && Math.abs(+loc.lng) <= 180 && !(+loc.lat === 0 && +loc.lng === 0))
+      await School.updateOne({ _id: req.user.schoolId }, { $set: { location: { lat: +(+loc.lat).toFixed(6), lng: +(+loc.lng).toFixed(6) } } });
+  }
   if ('driverUserId' in data) {
     if (!data.driverUserId) data.driverUserId = null;
     else if (!mongoose.isValidObjectId(data.driverUserId) || !(await User.exists({ _id: data.driverUserId, schoolId: req.user.schoolId, role: 'DRIVER' }))) throw new HttpError(400, 'Choose a driver login (User accounts → role Driver).');
@@ -1577,7 +1583,7 @@ const defs = [
     },
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('allowances', 'deductions', 'lopDays', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: C.payrollBeforeUpdate }], // salaries: School Admin only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'description', 'gallery'), { readRoles: ALL,

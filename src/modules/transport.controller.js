@@ -24,8 +24,11 @@ const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').
 
 /** Google Maps key for the map screens (kept in Hostinger env GOOGLE_MAPS_KEY, never in GitHub). */
 export const mapConfig = asyncHandler(async (req, res) => {
-  const school = await School.findById(req.user.schoolId).select('location').lean();
-  res.json({ success: true, data: { googleMapsKey: process.env.GOOGLE_MAPS_KEY || '', schoolLocation: validPoint(school?.location) ? school.location : null } });
+  const school = await School.findById(req.user.schoolId).select('location name address city state').lean();
+  // the address lets the map open near the school before the gate is pinned
+  const schoolAddress = [school?.address, school?.city, school?.state].map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+  res.json({ success: true, data: { googleMapsKey: process.env.GOOGLE_MAPS_KEY || '', schoolLocation: validPoint(school?.location) ? school.location : null,
+    schoolName: school?.name || '', schoolAddress, schoolCity: [school?.city, school?.state].filter(Boolean).join(', ') } });
 });
 
 /** Parent / student logins of the students on a route (optionally only those at one stop). */
