@@ -11,6 +11,8 @@ import { effectiveMatrix } from '../utils/permissions.js';
 import { groupTotals, sessionPct } from '../utils/attendance.js';
 import { teacherClassIds } from '../utils/teacherScope.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { isSchoolAdminRole } from '../utils/roles.js';
+import { FEE_NOTIFICATION_SOURCES } from '../utils/feeNotifications.js';
 
 const monthKey = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 function lastMonths(n) {
@@ -316,7 +318,10 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
   if (has('EVENTS')) jobs.events = Event.find({ ...base, date: { $gte: today } }).sort({ date: 1 }).limit(5).select('name date').lean();
   if (has('MEETINGS')) jobs.meetings = Meeting.find({ ...base, scheduledAt: { $gte: now } }).sort({ scheduledAt: 1 }).limit(5).select('title scheduledAt link').lean();
   if (has('EXAMS')) jobs.exams = Exam.find({ ...base, startDate: { $gte: today } }).sort({ startDate: 1 }).limit(5).select('name startDate published').lean();
-  if (has('NOTIFICATIONS')) jobs.notices = Notification.find(base).sort({ createdAt: -1 }).limit(5).select('title createdAt audience').lean();
+  if (has('NOTIFICATIONS')) {
+    const noticeFilter = isSchoolAdminRole(req.user) ? { ...base, source: { $nin: FEE_NOTIFICATION_SOURCES } } : base;
+    jobs.notices = Notification.find(noticeFilter).sort({ createdAt: -1 }).limit(5).select('title createdAt audience').lean();
+  }
   if (has('INVENTORY')) jobs.lowStock = InventoryItem.find({ ...base, $expr: { $lte: ['$quantity', '$minStock'] } }).limit(5).select('name quantity minStock unit').lean();
 
   const keys = Object.keys(jobs), vals = await Promise.all(keys.map((k) => jobs[k]));
