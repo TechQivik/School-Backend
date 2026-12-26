@@ -1,5 +1,5 @@
 // Demo school generator (Super Admin → "Create demo school", or: npm run seed:demo).
-// Builds one complete sample school: LKG–Class 12 × 3 sections × 25 students, every subject class-wise, teachers and office staff,
+// Builds one complete sample school (Thudiyalur, Coimbatore – 11.093794, 76.941659): LKG–Class 12 × 3 sections × 25 students, every subject class-wise, teachers and office staff,
 // a clash-free timetable, attendance, fees with payments, exams with marks, homework, transport, payroll and a sample for every module.
 // Everything is made-up sample data. All logins use one password chosen by the Super Admin; e-mails end with @<code>.example (never delivered).
 import mongoose from 'mongoose';
@@ -28,7 +28,24 @@ const T_FEMALE = 'Kavitha Sangeetha Revathi Malathi Jayanthi Sumathi Geetha Anit
 const T_MALE = 'Suresh Ramesh Prakash Rajesh Senthil Murali Karthik Ganesh Balaji Anand Kumaravel Sathish Venkat Manikandan Arul Dinesh Elango Gopinath Ilangovan Jayakumar Kannan Lingesh Mohan Natarajan Palanisamy Raghu Shankar Thiyagu Vinoth Yuvaraj'.split(' ');
 const T_SECOND = 'Ramesh Kumar Rajan Selvaraj Murugan Krishnan Babu Sundaram Raman Natarajan Pandian Venkatesan Shanmugam Subramanian Ravi Jagan Chandran Mohan Sekar Prabhu'.split(' ');
 const STREETS = ['Gandhi Road', 'Nehru Street', 'Anna Salai', 'Kamarajar Street', 'Bharathi Nagar 2nd Street', 'Main Road', 'Church Street', 'Temple Street', 'Lake View Road', 'VOC Street', 'Periyar Nagar', 'Rajaji Street', 'MGR Road', 'Thiruvalluvar Street'];
-const AREAS = [['Velachery', '600042'], ['Tambaram', '600045'], ['Chromepet', '600044'], ['Pallavaram', '600043'], ['Medavakkam', '600100'], ['Madipakkam', '600091'], ['Keelkattalai', '600117'], ['Perungudi', '600096'], ['Thoraipakkam', '600097'], ['Sholinganallur', '600119'], ['Pallikaranai', '600100'], ['Adambakkam', '600088'], ['Nanganallur', '600061'], ['Guindy', '600032'], ['Saidapet', '600015'], ['Selaiyur', '600073'], ['Kovilambakkam', '600117'], ['Taramani', '600113']];
+const AREAS = [['Thudiyalur', '641034'], ['Vellakinar', '641029'], ['Kavundampalayam', '641030'], ['GN Mills', '641029'], ['Saibaba Colony', '641011'], ['Narasimhanaickenpalayam', '641031'], ['Periyanaickenpalayam', '641020'], ['Saravanampatti', '641035'], ['Chinnavedampatti', '641049'], ['Ganapathy', '641006'], ['Maniyakaranpalayam', '641006'], ['Edayarpalayam', '641025'], ['Vadavalli', '641041'], ['Kanuvai', '641108'], ['Somayampalayam', '641108'], ['Urumandampalayam', '641029'], ['Nallampalayam', '641006'], ['Kurudampalayam', '641017']];
+// School location (Thudiyalur, Coimbatore) and the 6 bus routes around it: [first stop … last stop before school] with the direction (degrees from north) and distances (km) of each stop
+const SCHOOL_AT = { lat: 11.093794, lng: 76.941659 };
+const ROUTES = [
+  ['Periyanaickenpalayam', 'Kurudampalayam', 'Narasimhanaickenpalayam', 'Vellakinar Pirivu', 5, [7.4, 5.4, 3.6, 1.6]],
+  ['Saibaba Colony', 'GN Mills', 'Kavundampalayam', 'Thudiyalur', 182, [7.6, 5.6, 3.6, 1.5]],
+  ['Saravanampatti', 'Chinnavedampatti', 'Urumandampalayam', 'Vellakinar', 100, [7.2, 5.3, 3.4, 1.7]],
+  ['Ganapathy', 'Maniyakaranpalayam', 'Nallampalayam', 'Thudiyalur East', 145, [7.5, 5.5, 3.5, 1.8]],
+  ['Vadavalli', 'Edayarpalayam', 'Somayampalayam', 'Thadagam Road', 222, [8.0, 5.8, 3.7, 1.7]],
+  ['Kanuvai', 'Chinna Thadagam Road', 'Pannimadai Road', 'Kalikkanaickenpalayam', 280, [7.0, 5.2, 3.5, 1.6]],
+];
+/** Point at a bearing (degrees) and distance (km) from a start point. */
+function offset(from, bearing, km) {
+  const R = 6371, d = km / R, b = bearing * Math.PI / 180, la = from.lat * Math.PI / 180, lo = from.lng * Math.PI / 180;
+  const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+  const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+  return { lat: +(la2 * 180 / Math.PI).toFixed(6), lng: +(lo2 * 180 / Math.PI).toFixed(6) };
+}
 const BLOOD = ['O+', 'O+', 'O+', 'B+', 'B+', 'A+', 'A+', 'AB+', 'O-', 'B-', 'A-'];
 const RELIGION = [['Hindu', 80], ['Christian', 10], ['Muslim', 9], ['Jain', 1]];
 const CATEGORY = [['OBC', 55], ['GENERAL', 20], ['SC', 18], ['ST', 2], ['EWS', 5]];
@@ -67,7 +84,7 @@ const utc = (y, m, d) => new Date(Date.UTC(y, m, d));
 const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
 /** Create the whole demo school. Returns a summary with the logins. */
-export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo School', password, createdBy, perSection = 25, sections = ['A', 'B', 'C'], now = new Date(), seed = 2026, onProgress = () => {} } = {}) {
+export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo School', password, location = SCHOOL_AT, createdBy, perSection = 25, sections = ['A', 'B', 'C'], now = new Date(), seed = 2026, onProgress = () => {} } = {}) {
   code = String(code || 'DEMO').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'DEMO';
   if (!password || String(password).length < 10) throw Object.assign(new Error('Password must have at least 10 characters.'), { status: 400 });
   perSection = Math.max(1, Math.min(60, Number(perSection) || 25));
@@ -99,13 +116,13 @@ export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo S
     onProgress('Creating the school');
     let plan = await SubscriptionPlan.findOne({ code: 'DEMO-ALL' });
     if (!plan) plan = await SubscriptionPlan.create({ name: 'Demo – all modules', code: 'DEMO-ALL', description: 'Used only by demo schools (hidden from sale).', price: 0, billingCycle: 'YEARLY', maxStudents: 5000, maxBranches: 3, modules: MODULES, isActive: false });
-    await School.create({ _id: schoolId, name, code, isDemo: true, email: `office@${domain}`, phone: '04422445566', address: 'No. 12, Gandhi Road, Velachery', city: 'Chennai', state: 'Tamil Nadu', country: 'India',
-      location: { lat: 12.9815, lng: 80.218 }, udiseCode: '33029900101', status: 'ACTIVE', theme: 'BLUE', createdBy: createdBy || adminId,
+    await School.create({ _id: schoolId, name, code, isDemo: true, email: `office@${domain}`, phone: '04222692345', address: 'No. 45, Mettupalayam Road, Thudiyalur', city: 'Coimbatore', state: 'Tamil Nadu', country: 'India',
+      location: { lat: +location.lat, lng: +location.lng }, udiseCode: '33029900101', status: 'ACTIVE', theme: 'BLUE', createdBy: createdBy || adminId,
       onlineAdmission: { enabled: true, note: `Admissions open for ${sy + 1}-${String(sy + 2).slice(2)}`, classes: LEVELS.slice(0, 12) },
       websiteAccess: { enabled: true, type: 'DYNAMIC', maxPages: 15, premiumTemplates: true, premiumComponents: true, mediaLimitMb: 200, priceNote: 'Demo school', enabledAt: now },
-      privacy: { contactName: 'Office Manager', contactEmail: `office@${domain}`, contactPhone: '04422445566', retentionYears: 3 },
+      privacy: { contactName: 'Office Manager', contactEmail: `office@${domain}`, contactPhone: '04222692345', retentionYears: 3 },
       whatsapp: { enabled: false } });
-    await Branch.create({ _id: branchId, schoolId, name: `${name} - Main Branch`, code: `${code}-MAIN`, address: 'No. 12, Gandhi Road, Velachery', city: 'Chennai', isMain: true, phone: '04422445566', incharge: 'Principal' });
+    await Branch.create({ _id: branchId, schoolId, name: `${name} - Main Branch`, code: `${code}-MAIN`, address: 'No. 45, Mettupalayam Road, Thudiyalur', city: 'Coimbatore', isMain: true, phone: '04222692345', incharge: 'Principal' });
     await Subscription.create({ schoolId, planId: plan._id, status: 'ACTIVE', startDate: utc(sy, 5, 1), endDate: utc(sy + 1, 5, 30), amount: 0, modules: MODULES, maxStudents: 5000, maxBranches: 3, createdBy: createdBy || adminId });
     login({ _id: adminId, name: 'Demo School Admin', email: `admin@${domain}`, role: 'SCHOOL_ADMIN' });
     login({ name: 'Dr. Meenakshi Sundaram', email: `principal@${domain}`, role: 'PRINCIPAL' });
@@ -213,7 +230,6 @@ export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo S
     onProgress('Creating students and parents');
     const students = [], parents = [];
     let adm = 0;
-    const routeAreas = [['Tambaram', 'Selaiyur', 'Camp Road', 'Rajakilpakkam'], ['Chromepet', 'Pallavaram', 'Keelkattalai', 'Kovilambakkam'], ['Medavakkam', 'Pallikaranai', 'Jalladianpet', 'Narayanapuram'], ['Madipakkam', 'Nanganallur', 'Adambakkam', 'Puzhuthivakkam'], ['Perungudi', 'Thoraipakkam', 'Sholinganallur', 'Karapakkam'], ['Guindy', 'Saidapet', 'Taramani', 'Velachery Bypass']];
     for (const c of classes) {
       const list = [];
       for (let i = 0; i < perSection; i++) {
@@ -235,7 +251,7 @@ export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo S
         const joinYear = Math.max(sy - (c.n + 1), sy - 13, sy - rand(c.n + 2));
         students.push({ ...base, _id: sid, admissionNo: `${code}/${joinYear}/${no}`, name: x.name, parentName: x.fatherName, fatherName: x.fatherName, motherName: x.motherName, parentOccupation: parents.at(-1).occupation, parentPhone,
           dob: utc(x.birthYear, rand(12), 1 + rand(28)), gender: x.female ? 'FEMALE' : 'MALE', classId: c._id, rollNo: String(i + 1), parentIds: [pid], status: 'ACTIVE',
-          address: `${1 + rand(180)}, ${pick(STREETS)}, ${x.area}, Chennai - ${x.pin}`, bloodGroup: pick(BLOOD), userId: sUser?._id,
+          address: `${1 + rand(180)}, ${pick(STREETS)}, ${x.area}, Coimbatore - ${x.pin}`, bloodGroup: pick(BLOOD), userId: sUser?._id,
           apaarId: String(100000000000 + rand(899999999)), penNo: String(20000000000 + rand(899999999)), aadhaarLast4: String(1000 + rand(8999)),
           socialCategory: weighted(CATEGORY), religion: weighted(RELIGION), motherTongue: weighted(TONGUE), nationality: 'Indian', cwsn: chance(0.01), bpl: chance(0.06), minority: false,
           admissionDate: utc(joinYear, 5, 1 + rand(10)), previousSchool: joinYear < sy - c.n ? '' : chance(0.3) ? pick(['St. Mary\'s Matric School', 'Govt. Primary School', 'Little Flower School', 'Vidya Mandir']) : '',
@@ -244,18 +260,23 @@ export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo S
     }
     // transport routes + drivers
     onProgress('Creating transport routes');
-    const routes = routeAreas.map((stops, i) => {
+    const routes = ROUTES.map(([a, b, c, d, bearing, kms], i) => {
+      const stops = [a, b, c, d];
       const drv = login({ name: `${pick(T_MALE)} ${pick(T_SECOND)}`, email: `driver${i + 1}@${domain}`, role: 'DRIVER' });
-      return { ...base, _id: ID(), name: `Route ${i + 1} – ${stops[0]}`, routeNumber: `R${i + 1}`, vehicleNo: `TN 22 ${'ABCDEF'[i]}${'XYZ'[i % 3]} ${String(1200 + i * 137).padStart(4, '0')}`, driverName: drv.name, driverPhone: phone(), driverUserId: drv._id,
-        stops: [...stops, 'School'], stopPoints: [...stops.map((s, j) => ({ name: s, lat: 12.92 + i * 0.012 + j * 0.006, lng: 80.12 + i * 0.02 + j * 0.008 })), { name: 'School', lat: 12.9815, lng: 80.218 }],
+      return { ...base, _id: ID(), name: `Route ${i + 1} – ${stops[0]}`, routeNumber: `R${i + 1}`, vehicleNo: `TN 38 ${'ABCDEF'[i]}${'XYZ'[i % 3]} ${String(1200 + i * 137).padStart(4, '0')}`, driverName: drv.name, driverPhone: phone(), driverUserId: drv._id,
+        stops, stopPoints: stops.map((st, j) => ({ name: st, ...offset(location, bearing + (j % 2 ? 4 : -4), kms[j]) })),
         billingType: 'TERM', monthlyFee: 1500, termFee: 4500 + i * 300, morningStart: `07:${String(5 + i * 5).padStart(2, '0')}`, eveningStart: '15:45',
-        startPoint: stops[0], endPoint: 'School', distanceKm: 8 + i * 2, durationMin: 35 + i * 5, status: 'ACTIVE', startWorkflow: 'FROM_CURRENT', runDays: 'MON_FRI' };
+        startPoint: stops[0], endPoint: 'School', distanceKm: Math.round(kms[0] * 1.3), durationMin: 30 + i * 3, status: 'ACTIVE', startWorkflow: 'FROM_CURRENT', runDays: 'MON_FRI' };
     });
-    for (const s of students) if (s._bus >= 0) { const r = routes[s._bus]; s.transportRouteId = r._id; s.transportStop = pick(r.stops.slice(0, -1)); s.transportStatus = 'ACTIVE'; s.transportFeeApplicable = true; }
+    for (const s of students) if (s._bus >= 0) {
+      const r = routes[s._bus], stop = pick(r.stops), pt = r.stopPoints.find((x) => x.name === stop);
+      Object.assign(s, { transportRouteId: r._id, transportStop: stop, transportStatus: 'ACTIVE', transportFeeApplicable: true, _home: offset(pt, rand(360), 0.05 + R() * 0.35) });
+      s.address = s.address.replace(/, [^,]+, Coimbatore - \d+$/, `, ${stop.replace(/ (Pirivu|East|Road)$/, '')}, Coimbatore`);
+    }
     await put('transportRoutes', O.TransportRoute, routes);
-    await put('studentRecords', Student, students.map(({ _bus, _ability, _att, _class, ...s }) => s));
+    await put('studentRecords', Student, students.map(({ _bus, _ability, _att, _class, _home, ...s }) => s));
     await put('parentRecords', Parent, parents);
-    await put('studentLocations', O.StudentLocation, students.filter((s) => s.transportRouteId).slice(0, 120).map((s) => ({ ...base, studentId: s._id, parentId: s.parentIds[0], address: s.address, lat: 12.93 + R() * 0.08, lng: 80.12 + R() * 0.12, status: 'CONFIRMED', source: 'GPS', confirmedAt: today })));
+    await put('studentLocations', O.StudentLocation, students.filter((s) => s.transportRouteId).map((s) => ({ ...base, studentId: s._id, parentId: s.parentIds[0], address: s.address, lat: s._home.lat, lng: s._home.lng, status: 'CONFIRMED', source: 'GPS', confirmedAt: today })));
 
     // ---------- 6. holidays and events
     onProgress('Adding events, holidays and attendance');
@@ -390,7 +411,7 @@ export async function createDemoSchool({ code = 'DEMO', name = 'Techqivik Demo S
     await put('certificates', O.Certificate, students.filter((s) => s._class.n >= 9).slice(0, 12).map((s, i) => ({ ...base, studentId: s._id, type: i % 3 === 2 ? 'CONDUCT' : 'BONAFIDE', serialNo: `${code}/BC/${sy}/${String(i + 1).padStart(3, '0')}`, issuedOn: new Date(+today - (i + 2) * DAY), remark: i % 3 === 2 ? 'Good' : 'For bank account opening' })));
     await put('admissions', Admission, Array.from({ length: 18 }, (_, i) => { const female = chance(0.5), cls = pick(['LKG', 'LKG', 'LKG', 'UKG', 'Class 1', 'Class 6', 'Class 11']);
       return { ...base, applicantName: `${female ? pick(GIRLS) : pick(BOYS)} ${pick(INITIALS)}`, gender: female ? 'FEMALE' : 'MALE', dob: utc(sy + 1 - (cls === 'LKG' ? 4 : cls === 'UKG' ? 5 : cls === 'Class 1' ? 6 : cls === 'Class 6' ? 11 : 16), rand(12), 1 + rand(28)), appliedClass: cls, ...(cls === 'Class 11' ? { appliedGroup: pick(['Bio-Maths', 'Computer Science', 'Accounts']) } : {}),
-        parentName: `${pick(FATHERS)} ${pick(INITIALS)}`, parentOccupation: pick(JOBS), phone: phone(), email: `applicant${i + 1}@${domain}`, address: `${1 + rand(90)}, ${pick(STREETS)}, ${pick(AREAS)[0]}, Chennai`, source: weighted([['OFFLINE', 40], ['ONLINE', 40], ['WEBSITE', 20]]), applicationNo: `APP${sy + 1}${String(i + 1).padStart(3, '0')}`,
+        parentName: `${pick(FATHERS)} ${pick(INITIALS)}`, parentOccupation: pick(JOBS), phone: phone(), email: `applicant${i + 1}@${domain}`, address: `${1 + rand(90)}, ${pick(STREETS)}, ${pick(AREAS)[0]}, Coimbatore`, source: weighted([['OFFLINE', 40], ['ONLINE', 40], ['WEBSITE', 20]]), applicationNo: `APP${sy + 1}${String(i + 1).padStart(3, '0')}`,
         status: weighted([['APPLIED', 45], ['SHORTLISTED', 25], ['APPROVED', 20], ['REJECTED', 10]]), createdAt: new Date(+today - rand(40) * DAY) }; }));
     await put('visitors', O.Visitor, Array.from({ length: 12 }, (_, i) => { const at = new Date(+pick(schoolDays.slice(-8)) + (9 + rand(6)) * 36e5), out = i > 1;
       return { ...base, name: `${pick(T_MALE.concat(T_FEMALE))} ${pick(T_SECOND)}`, phone: phone(), purpose: pick(['Meet class teacher', 'Admission enquiry', 'Fee payment', 'Vendor delivery', 'Collect child early', 'Interview']), personToVisit: pick(['Principal', 'Office', 'Class teacher', 'Accountant']), entryAt: at, exitAt: out ? new Date(+at + (20 + rand(60)) * 6e4) : undefined, status: out ? 'CHECKED_OUT' : 'ON_CAMPUS' }; }));
