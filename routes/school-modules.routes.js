@@ -35,7 +35,7 @@ import * as RCD from '../modules/reportcard.controller.js';
 import * as FV from '../controllers/family-view.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
-import { removeInvoiceNotifications, scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
+import { FEE_NOTIFICATION_SOURCES, removeInvoiceNotifications, scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
 import { isSchoolAdminRole } from '../utils/roles.js';
 import Module from '../models/Module.js';
@@ -1295,7 +1295,7 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
 };
 async function notificationReadExtra(req) {
   if (isSchoolAdminRole(req.user)) {
-    const schoolFilter = { source: { $nin: ['FEE_INVOICE', 'FEE_DUE', 'FEE_PAYMENT'] } };
+    const schoolFilter = { source: { $nin: FEE_NOTIFICATION_SOURCES } };
     return req.query.unread === 'true' ? { $and: [schoolFilter, { readBy: { $ne: req.user._id } }] } : schoolFilter;
   }
   const now = new Date(), d0 = todayStart();

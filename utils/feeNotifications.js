@@ -1,6 +1,8 @@
 import { Parent, Student } from '../models/academic.models.js';
 import { FeeInvoice, Notification } from '../models/ops.models.js';
 
+export const FEE_NOTIFICATION_SOURCES = ['FEE_INVOICE', 'FEE_DUE', 'FEE_PAYMENT'];
+
 const startOfDay = (value) => {
   const date = new Date(value);
   date.setUTCHours(0, 0, 0, 0);
