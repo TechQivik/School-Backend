@@ -146,6 +146,7 @@ r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicant
 r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STUDENT',applicantId:tch._id,fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===404,'student leave with a staff id is rejected');
 r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:'abc',fromDate:'2026-12-10',toDate:'2026-12-10'}}); ok(r.s===400,'invalid applicant id rejected');
 r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:tch._id,fromDate:'2026-12-12',toDate:'2026-12-10'}}); ok(r.s===400,'To before From rejected');
+ r=await AD('/school/leaves',{method:'POST',body:{applicantType:'STAFF',applicantId:tch._id,leaveType:'OD',fromDate:'2026-12-10',toDate:'2026-12-10',reason:'event'}}); ok(r.s===409&&/leave.*already exists|leave or approved\/applied leave/i.test(r.j.message),'OD/permission cannot overlap an existing applied leave',r.j);
 r=await AD('/school/students?classId='+c7._id); ok(r.d.items.length===1&&r.d.items[0].name==='Kumar Raja','students can be listed per class (picker)');
 { const cur=(await SA('/subscriptions')).d.items.find(x=>x.status==='ACTIVE'&&String(x.schoolId._id)===String(school._id)); await SA('/subscriptions/'+cur._id,{method:'PATCH',body:{modules:[...new Set([...cur.modules,'TIMETABLE'])]}}); }
 r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:c7._id,day:1,period:1,startTime:'8.50',endTime:'9:30'}}); ok(r.s===201&&r.d.item.startTime==='08:50'&&r.d.item.endTime==='09:30','timetable times normalised to HH:MM',r.d?.item);
@@ -158,6 +159,9 @@ r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:
   r=await SA(base+'/logins',{method:'POST',body:{name:'ravi kumar',email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===201&&r.d.teacher.name==='Ravi Kumar','super admin creates a teacher login',r.j); const tuid=r.d.teacher._id;
   r=await SA(base+'/logins',{method:'POST',body:{name:'x',email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===409,'duplicate teacher email rejected');
   const T=client('ravi'); r=await T('/auth/school/login',{method:'POST',body:{email:'ravi.t@test.app',password:'RaviTeacher#12'}}); ok(r.s===200,'teacher can log in');
+  r=await AD('/school/roles/TEACHER/permissions',{method:'PUT',body:{permissions:{LEAVE:['view','create']}}}); ok(r.s===200,'school admin saves Teacher role permissions');
+  r=await T('/school/tenant'); ok(r.d.permissions.LEAVE.includes('view')&&r.d.permissions.LEAVE.includes('create'),'teacher tenant menu applies the saved role permissions',r.d?.permissions?.LEAVE);
+  r=await T('/school/leaves'); ok(r.s===200,'teacher can open a module granted by the Teacher role');
   r=await SA(base+'/'+tuid+'?academicYearId='+yr._id); ok(r.s===200&&r.d.custom===false&&r.d.matrix.STUDENTS,'starts from the role setting',r.d?.custom);
   const perms=Object.fromEntries(Object.keys(r.d.matrix).map(k=>[k,[]])); perms.STUDENTS=['view']; perms.LEAVE=['view','create'];
   r=await SA(base+'/'+tuid,{method:'PUT',body:{academicYearId:yr._id,permissions:perms}}); ok(r.s===200,'save teacher access',r.j);
@@ -293,9 +297,27 @@ r=await AD('/school/timetable',{method:'POST',body:{branchId:branch._id,classId:
 
   // -- payroll: LOP from forenoon / afternoon, paid months are locked
   r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'PAY1',name:'pay teacher',basicSalary:30000}}); const pt=r.d.item;
+  const certBytes=Buffer.from('%PDF-1.4\nExperience certificate\n');
+  r=await AD('/school/teachers/'+pt._id+'/certificates',{method:'POST',body:{name:'Experience',institution:'Test School',year:2020,fileName:'experience.pdf',contentType:'application/pdf',fileBase64:certBytes.toString('base64')}}); ok(r.s===201,'upload staff experience certificate',r.j);
+  const certId=r.d.teacher.previousInstitutionCertificates.at(-1).certificateId;
+  const certResponse=await fetch(B+'/school/teachers/'+pt._id+'/certificates/'+certId+'/file',{headers:{cookie:jar.ad}});
+  const downloadedCert=Buffer.from(await certResponse.arrayBuffer());
+  ok(certResponse.status===200&&certResponse.headers.get('content-type')==='application/pdf'&&Number(certResponse.headers.get('content-length'))===certBytes.length&&downloadedCert.equals(certBytes),'School Admin can view/download uploaded staff experience certificate',{status:certResponse.status,length:downloadedCert.length});
+  r=await AD('/school/users',{method:'POST',body:{name:'Payroll Teacher',email:'payroll.teacher@test.app',password:'PayrollTeacher#12',role:'TEACHER',branchId:branch._id}}); ok(r.s===201,'create active teacher login for payroll scope test',r.j);
+  const payrollTeacherClient=client('payrollteacher');
+  r=await payrollTeacherClient('/auth/school/login',{method:'POST',body:{email:'payroll.teacher@test.app',password:'PayrollTeacher#12'}}); ok(r.s===200,'payroll teacher login',r.j);
+  const payrollTeacherUserId=r.d.user.id||r.d.user._id;
+  r=await AD('/school/teachers',{method:'POST',body:{branchId:branch._id,staffId:'SELF1',name:'Payroll Teacher',email:'payroll.teacher@test.app',userId:payrollTeacherUserId,joiningDate:'2026-06-01',employmentStatus:'WORKING',basicSalary:24000,salaryAllowances:0,salaryDeductions:0}}); ok(r.s===201,'create linked staff profile for payroll scope test',r.j);
+  const selfTeacherId=r.d.item._id;
+  r=await AD('/school/roles/TEACHER/permissions',{method:'PUT',body:{permissions:{PAYROLL:['view']}}}); ok(r.s===200,'school admin grants Teacher role payroll view');
+  r=await payrollTeacherClient('/school/tenant'); ok(r.d.permissions.PAYROLL.includes('view'),'teacher tenant includes granted payroll view');
   const mk=(d,f,a)=>AD('/school/attendance/mark',{method:'POST',body:{type:'STAFF',date:d,branchId:branch._id,records:[{personId:pt._id,forenoon:f,afternoon:a}]}});
   await mk('2026-11-03','ABSENT','PRESENT'); await mk('2026-11-04','ABSENT','ABSENT'); await mk('2026-11-05','PRESENT','PRESENT');
   r=await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); ok(r.s===200,'run payroll',r.j);
+  r=await payrollTeacherClient('/school/payroll'); ok(r.s===200&&r.d.items.length>0&&r.d.items.every(x=>String(x.teacherId)===String(selfTeacherId)),'teacher payroll list returns only the logged-in teacher rows',r.d?.items?.map(x=>x.teacherId));
+  const teacherRows=r.d.items;
+  r=await AD('/school/payroll'); ok(r.s===200&&r.d.items.some(x=>String(x.teacherId)===String(pt._id))&&r.d.items.length>teacherRows.length,'school admin retains full payroll list',r.d?.items?.length);
+  r=await payrollTeacherClient('/school/payroll/'+r.d.items.find(x=>String(x.teacherId)===String(pt._id))._id); ok(r.s===404,'teacher cannot fetch another staff payslip row');
   r=await AD('/school/payroll?q=PAY1&limit=100'); let pr=r.d.items.find(x=>String(x.teacherId)===String(pt._id));
   ok(pr&&pr.lopDays===1.5&&pr.net===28500&&pr.teacherName==='Pay Teacher'&&pr.staffId==='PAY1'&&pr.monthDays===30,'LOP = half a day per absent session (1.5 days -> Rs 28,500)',pr);
   r=await AD('/school/payroll/run',{method:'POST',body:{month:'2026-11',branchId:branch._id}}); r=await AD('/school/payroll?q=PAY1&limit=100'); ok(r.d.items.filter(x=>String(x.teacherId)===String(pt._id)).length===1,'running payroll twice does not duplicate');
