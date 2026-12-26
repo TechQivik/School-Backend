@@ -9,6 +9,7 @@ const schoolSchema = new mongoose.Schema({
   // school gate on the map: bus trips to school end here (set by the admin or the driver)
   location: { lat: Number, lng: Number },
   udiseCode: String,   // 11-digit UDISE+ school code (shown on the UDISE+ export)
+  isDemo: { type: Boolean, default: false },   // made by Super Admin → Demo school (sample data; can be deleted in one step)
   onlineAdmission: { enabled: { type: Boolean, default: false }, note: String, classes: [String], lastNo: { type: Number, default: 0 } },
   idCardDesign: Object,   // chosen ID card / hall ticket design (theme, colours, layout, fields)
   whatsapp: { enabled: { type: Boolean, default: false }, template: { type: String, default: 'school_alert' }, language: { type: String, default: 'en' },

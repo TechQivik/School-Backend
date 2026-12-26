@@ -8,7 +8,8 @@
     "start": "node src/server.js",
     "seed:admin": "node src/scripts/seedSuperAdmin.js",
     "cf:dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "seed:demo": "node src/scripts/seedDemoSchool.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

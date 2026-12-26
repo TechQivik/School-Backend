@@ -8,6 +8,7 @@ import * as P from '../controllers/reports.controller.js';
 import * as S from '../controllers/settings.controller.js';
 import * as F from '../controllers/platform-finance.controller.js';
 import * as WS from '../modules/website.controller.js';
+import * as DEMO from '../demo/demo.controller.js';
 
 const router = Router();
 router.use(authenticate, authorize('SUPER_ADMIN'));
@@ -24,6 +25,10 @@ router.put('/schools/:schoolId/teacher-access/:userId', TA.save);
 router.post('/schools/:schoolId/teacher-access/:userId/reset', TA.reset);
 router.post('/roles/:role/reset', R.resetRolePermissions);
 router.get('/dashboard', P.platformDashboard);
+// Sample demo school (LKG–12, 3 sections, 25 students each, every module filled)
+router.get('/demo-school', DEMO.demoStatus);
+router.post('/demo-school', DEMO.createDemo);
+router.delete('/demo-school/:schoolId', DEMO.deleteDemo);
 // School websites: who may use the builder, type, limits, templates, components and pricing
 router.get('/websites', WS.adminListWebsites);
 router.put('/websites/:schoolId', WS.adminSaveAccess);
