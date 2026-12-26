@@ -35,7 +35,7 @@ import * as RCD from '../modules/reportcard.controller.js';
 import * as FV from '../controllers/family-view.controller.js';
 import { effectiveMatrix, gate, registerDefaults } from '../utils/permissions.js';
 import { syncStudentParent } from '../utils/studentParent.js';
-import { removeInvoiceNotifications, scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
+import { FEE_NOTIFICATION_SOURCES, removeInvoiceNotifications, scheduleFeeDueNotifications } from '../utils/feeNotifications.js';
 import { teacherClassIds, teacherProfile } from '../utils/teacherScope.js';
 import { isSchoolAdminRole } from '../utils/roles.js';
 import Module from '../models/Module.js';
@@ -200,14 +200,23 @@ router.get('/teachers/:teacherId/certificates/:certificateId/file', authorize(..
   if (!mongoose.isValidObjectId(req.params.teacherId) || !mongoose.isValidObjectId(req.params.certificateId)) throw new HttpError(404, 'Certificate not found.');
   const document = await A.TeacherDocument.findOne({
     _id: req.params.certificateId, teacherId: req.params.teacherId, schoolId: req.user.schoolId, ...branchFilter(req),
-  }).select('fileName contentType content').lean();
+  }).select('fileName contentType content');
   if (!document) throw new HttpError(404, 'Certificate not found.');
+  const storedContent = document.content;
+  const content = Buffer.isBuffer(storedContent)
+    ? storedContent
+    : storedContent instanceof Uint8Array
+      ? Buffer.from(storedContent)
+      : storedContent?.buffer && Number.isInteger(storedContent.position) && typeof storedContent.value === 'function'
+        ? Buffer.from(storedContent.value())
+        : null;
+  if (!content) throw new HttpError(500, 'Stored certificate file could not be read.');
   res.setHeader('Content-Type', document.contentType);
-  res.setHeader('Content-Length', document.content.length);
+  res.setHeader('Content-Length', content.length);
   res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(document.fileName)}`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
-  res.end(document.content);
+  res.end(content);
 }));
 
 router.delete('/teachers/:teacherId/certificates/:certificateId', authorize(...ADMIN), requireModule('TEACHERS'), gate('edit', ADMIN, 'TEACHERS'), asyncHandler(async (req, res) => {
@@ -627,6 +636,13 @@ async function normalizeAndCheckLeave(req, data, existing = null) {
     data.durationHours = null;
   }
   if (!mongoose.isValidObjectId(data.applicantId)) return;
+  if (['OD', 'PERMISSION'].includes(data.leaveType) && ['TEACHER', 'STUDENT'].includes(req.user.role)) {
+    const existingAppliedLeave = await O.Leave.findOne({
+      schoolId: req.user.schoolId, applicantId: data.applicantId, status: { $in: ['PENDING', 'APPROVED'] },
+      fromDate: { $lte: toDate }, toDate: { $gte: fromDate }, ...(existing ? { _id: { $ne: existing._id } } : {}),
+    }).select('_id leaveType').lean();
+    if (existingAppliedLeave) throw new HttpError(409, `A leave or approved/applied leave already exists for this person on ${fromDate.toISOString().slice(0, 10)}. Please use a different date.`);
+  }
   if (['OD', 'PERMISSION'].includes(data.leaveType)) {
     const coveringLeave = await O.Leave.findOne({
       schoolId: req.user.schoolId,
@@ -1279,7 +1295,10 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
   return patch;
 };
 async function notificationReadExtra(req) {
-  if (isSchoolAdminRole(req.user)) return req.query.unread === 'true' ? { readBy: { $ne: req.user._id } } : null;
+  if (isSchoolAdminRole(req.user)) {
+    const schoolFilter = { source: { $nin: FEE_NOTIFICATION_SOURCES } };
+    return req.query.unread === 'true' ? { $and: [schoolFilter, { readBy: { $ne: req.user._id } }] } : schoolFilter;
+  }
   const now = new Date(), d0 = todayStart();
   return { $and: [
     { $or: [{ fromDate: null }, { fromDate: { $lte: now } }] },
@@ -1745,7 +1764,11 @@ const defs = [
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
   ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays', 'routeNumber', 'startPoint', 'endPoint', 'distanceKm', 'durationMin', 'status', 'startWorkflow'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
-  ['payroll', O.Payroll, 'PAYROLL', f('basic', 'hra', 'da', 'otherAllowances', 'allowances', 'deductions', 'lopDays', 'pt', 'tds', 'status'), { readRoles: ADMIN, searchFields: ['month', 'teacherName', 'staffId'], beforeUpdate: FT.payrollBeforeUpdate }], // salaries: School Admin only
+  ['payroll', O.Payroll, 'PAYROLL', f('basic', 'hra', 'da', 'otherAllowances', 'allowances', 'deductions', 'lopDays', 'pt', 'tds', 'status'), { readRoles: T, searchFields: ['month', 'teacherName', 'staffId'], readExtra: async (req) => {
+    if (isSchoolAdminRole(req.user)) return null;
+    const teacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();
+    return teacher ? { teacherId: teacher._id } : { _id: { $exists: false } };
+  }, beforeUpdate: FT.payrollBeforeUpdate }], // teachers can read their own payroll rows only
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'classIds', 'participatingSchool', 'description', 'gallery'), { readRoles: ALL,
     beforeCreate: eventBeforeCreate, beforeUpdate: eventBeforeUpdate }],
