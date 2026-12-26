@@ -1,0 +1,17 @@
+import { Router } from 'express';
+import { updateProfile, changePassword } from '../controllers/settings.controller.js';
+import { superAdminLogin, schoolAdminLogin, principalLogin, correspondentLogin, me, logout } from '../controllers/auth.controller.js';
+import { authenticate } from '../middleware/auth.middleware.js';
+import { forgotPassword, resetPassword } from '../controllers/passwordReset.controller.js';
+const router = Router();
+router.post('/super-admin/login', superAdminLogin);
+router.post('/school/login', schoolAdminLogin);
+router.post('/principal/login', principalLogin);
+router.post('/correspondent/login', correspondentLogin);
+router.get('/me', authenticate, me);
+router.post('/logout', authenticate, logout);
+router.patch('/profile', authenticate, updateProfile);
+router.post('/change-password', authenticate, changePassword);
+router.post('/forgot-password', forgotPassword);
+router.post('/reset-password', resetPassword);
+export default router;

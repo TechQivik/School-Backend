@@ -1,0 +1,12 @@
+import { Router } from 'express';
+import { listSchools, createSchool, getSchool, updateSchoolStatus, updateSchool, deleteSchool } from '../controllers/school.controller.js';
+import { authenticate, authorize } from '../middleware/auth.middleware.js';
+const router = Router();
+router.use(authenticate);
+router.get('/', authorize('SUPER_ADMIN'), listSchools);
+router.post('/', authorize('SUPER_ADMIN'), createSchool);
+router.get('/:id', authorize('SUPER_ADMIN'), getSchool);
+router.patch('/:id/status', authorize('SUPER_ADMIN'), updateSchoolStatus);
+router.patch('/:id', authorize('SUPER_ADMIN'), updateSchool);
+router.delete('/:id', authorize('SUPER_ADMIN'), deleteSchool);
+export default router;
