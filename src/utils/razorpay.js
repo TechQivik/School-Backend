@@ -71,10 +71,14 @@ export async function rzp(keys, method, path, body) {
       headers: { authorization: `Basic ${Buffer.from(`${keys.keyId}:${keys.keySecret}`).toString('base64')}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-  } catch { throw new HttpError(502, 'Could not reach Razorpay. Please try again.'); }
+  } catch (e) {
+    // Not 502: hosting proxies (Hostinger) replace a 502 from the app with their own "Bad Gateway" page, hiding this message.
+    console.error('[razorpay] could not reach api.razorpay.com:', e?.cause?.code || e?.message || e);
+    throw new HttpError(400, `Could not reach Razorpay from the server (${e?.cause?.code || e?.message || 'network error'}). Please try again.`);
+  }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401) throw new HttpError(400, 'Razorpay did not accept the Key ID / Key secret. Check them in Razorpay → Account & Settings → API keys.');
-  if (!r.ok) throw new HttpError(502, `Razorpay: ${j?.error?.description || `request failed (${r.status})`}`);
+  if (!r.ok) { console.error('[razorpay]', method, path, r.status, j?.error?.description || ''); throw new HttpError(400, `Razorpay: ${j?.error?.description || `request failed (${r.status})`}`); }
   return j;
 }
 
