@@ -27,7 +27,8 @@ import {
   KEY_ID_PATTERN, checkoutSignatureOk, keyMode, linkSignatureOk, openSecret, paise, platformConfigured, platformKeys, rzp, schoolKeys, sealSecret, webhookSignatureOk,
 } from '../utils/razorpay.js';
 
-const SECRET_FIELDS = '+onlinePayments.keySecretEnc +onlinePayments.webhookSecretEnc';
+// Each field listed on its own: MongoDB 4.4+ refuses "onlinePayments" together with "onlinePayments.keySecretEnc" (path collision).
+const SECRET_FIELDS = 'onlinePayments.enabled onlinePayments.keyId onlinePayments.updatedAt +onlinePayments.keySecretEnc +onlinePayments.webhookSecretEnc';
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const today = () => new Date(new Date().toISOString().slice(0, 10));
 const receiptNo = () => `RCT-${Date.now().toString(36).toUpperCase()}`;
@@ -44,7 +45,7 @@ const out = (p) => ({ _id: p._id, kind: p.kind, status: p.status, amount: p.amou
 // School settings → Online payments (School Admin)
 // =====================================================================================================
 export const readPaymentSettings = asyncHandler(async (req, res) => {
-  const school = await School.findById(req.user.schoolId).select(`onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(req.user.schoolId).select(`${SECRET_FIELDS}`).lean();
   const p = school?.onlinePayments || {};
   res.json({ success: true, data: { settings: {
     enabled: !!p.enabled, keyId: p.keyId || '', mode: keyMode(p.keyId), hasKeySecret: !!p.keySecretEnc, hasWebhookSecret: !!p.webhookSecretEnc, updatedAt: p.updatedAt || null,
@@ -54,7 +55,7 @@ export const readPaymentSettings = asyncHandler(async (req, res) => {
 
 export const savePaymentSettings = asyncHandler(async (req, res) => {
   const { enabled, keyId, keySecret, webhookSecret } = req.body || {};
-  const school = await School.findById(req.user.schoolId).select(`onlinePayments ${SECRET_FIELDS}`);
+  const school = await School.findById(req.user.schoolId).select(`${SECRET_FIELDS}`);
   if (!school) throw new HttpError(404, 'School not found.');
   const p = school.onlinePayments || {};
   const nextKeyId = keyId !== undefined ? String(keyId).trim() : p.keyId || '';
@@ -83,7 +84,7 @@ export const savePaymentSettings = asyncHandler(async (req, res) => {
 
 /** Is online fee payment available for this school? (parents' screens show the "Pay online" button) */
 export const paymentAvailability = asyncHandler(async (req, res) => {
-  const school = await School.findById(req.user.schoolId).select(`onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(req.user.schoolId).select(`${SECRET_FIELDS}`).lean();
   const keys = schoolKeys(school);
   res.json({ success: true, data: { enabled: !!keys, mode: keys ? keyMode(keys.keyId) : '' } });
 });
@@ -106,7 +107,7 @@ async function invoiceFor(req) {
 
 async function prepareFee(req) {
   const inv = await invoiceFor(req);
-  const school = await School.findById(req.user.schoolId).select(`name onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(req.user.schoolId).select(`name ${SECRET_FIELDS}`).lean();
   const keys = schoolKeys(school);
   if (!keys) throw new HttpError(409, 'Online payment is not set up for this school yet. Please pay at the school office or ask the school to turn it on.');
   const balance = balanceOf(inv);
@@ -137,7 +138,7 @@ export const verifyFeeOrder = asyncHandler(async (req, res) => {
   if (!orderId || !paymentId || !signature) throw new HttpError(400, 'Payment details are missing.');
   const op = await OnlinePayment.findOne({ kind: 'FEE', orderId, schoolId: req.user.schoolId, invoiceId: req.params.id });
   if (!op) throw new HttpError(404, 'Payment not found.');
-  const school = await School.findById(op.schoolId).select(`onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(op.schoolId).select(`${SECRET_FIELDS}`).lean();
   const keys = schoolKeys(school);
   if (!keys || keys.keyId !== op.keyId || !checkoutSignatureOk(keys.keySecret, orderId, paymentId, signature)) throw new HttpError(400, 'Payment could not be verified. If money was taken, it will be confirmed automatically in a few minutes.');
   const done = await settle(op, { paymentId });
@@ -269,7 +270,7 @@ export const listPlanPayments = asyncHandler(async (req, res) => {
 // =====================================================================================================
 async function keysFor(op) {
   if (op.kind === 'SUBSCRIPTION') return platformKeys();
-  const school = await School.findById(op.schoolId).select(`onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(op.schoolId).select(`${SECRET_FIELDS}`).lean();
   const k = schoolKeys(school);
   if (k && k.keyId === op.keyId) return k;
   // Settings changed since: still read the secret, even if online payment was switched off.
@@ -405,7 +406,7 @@ async function handleWebhook(req, res, secretOf, owns = () => true) {
 }
 export const schoolWebhook = asyncHandler(async (req, res) => handleWebhook(req, res, async () => {
   if (!mongoose.isValidObjectId(req.params.schoolId)) return '';
-  const school = await School.findById(req.params.schoolId).select(`onlinePayments ${SECRET_FIELDS}`).lean();
+  const school = await School.findById(req.params.schoolId).select(`${SECRET_FIELDS}`).lean();
   return openSecret(school?.onlinePayments?.webhookSecretEnc);
 }, (op) => op.kind === 'FEE' && String(op.schoolId) === String(req.params.schoolId)));
 export const platformWebhook = asyncHandler(async (req, res) => handleWebhook(req, res, async () => platformKeys().webhookSecret, (op) => op.kind === 'SUBSCRIPTION'));
