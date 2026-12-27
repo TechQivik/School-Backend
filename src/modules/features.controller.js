@@ -346,42 +346,95 @@ export const resolveCode = asyncHandler(async (req, res) => {
   const { kind, person } = await personOf(req, req.body?.code);
   res.json({ success: true, data: { kind, person } });
 });
-/** Gate: one scan marks the student / staff present for today and tells the parents ("reached school at 8:42 am"). */
-export const gateScan = asyncHandler(async (req, res) => {
-  const { kind, person, raw } = await personOf(req, req.body?.code);
+/** Marks a student / staff member present for today at the gate and tells the parents ("reached school at 8:42 am"). how = 'Gate QR' | 'Face'. */
+async function markAtGate(req, kind, person, raw, how) {
   const today = istDay(), date = new Date(`${today}T00:00:00.000Z`);
   const key = { schoolId: req.user.schoolId, branchId: person.branchId, type: kind, date, classId: kind === 'STUDENT' ? person.classId : null };
   const sheet = await Attendance.findOne(key).lean();
   const prev = (sheet?.records || []).find((r) => String(r.personId) === String(person._id));
-  if (prev && sessionsOf(prev).fn) return res.json({ success: true, message: `${person.name} is already marked present today.`, data: { kind, person, status: 'ALREADY' } });
-  const rec = { personId: new mongoose.Types.ObjectId(String(person._id)), forenoon: 'PRESENT', afternoon: 'PRESENT', status: 'PRESENT', remark: `Gate QR ${timeText(new Date())}` };
+  if (prev && sessionsOf(prev).fn) return 'ALREADY';
+  const rec = { personId: new mongoose.Types.ObjectId(String(person._id)), forenoon: 'PRESENT', afternoon: 'PRESENT', status: 'PRESENT', remark: `${how} ${timeText(new Date())}` };
   const records = [...(sheet?.records || []).filter((r) => String(r.personId) !== String(person._id)), rec];
-  const entry = { at: new Date(), byId: req.user._id, byName: req.user.name || '', action: sheet ? 'UPDATED' : 'CREATED', changes: [{ personId: rec.personId, name: person.name, from: prev ? prev.status : '', to: 'PRESENT (gate QR)' }] };
-  await Attendance.findOneAndUpdate(key, { $set: { records, updatedBy: req.user._id, history: [...(sheet?.history || []), entry].slice(-50) }, ...(sheet ? {} : { $setOnInsert: { createdBy: req.user._id } }) }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  const entry = { at: new Date(), byId: req.user._id, byName: req.user.name || '', action: sheet ? 'UPDATED' : 'CREATED', changes: [{ personId: rec.personId, name: person.name, from: prev ? prev.status : '', to: `PRESENT (${how.toLowerCase()})` }] };
+  await Attendance.findOneAndUpdate(key, { $set: { records, updatedBy: req.user._id, history: [...(sheet?.history || []), entry].slice(-50) }, ...(sheet ? {} : { $setOnInsert: { createdBy: req.user._id } }) }, { upsert: true, new: true });
   if (kind === 'STUDENT') {
     const parents = await Parent.find({ schoolId: req.user.schoolId, _id: { $in: raw.parentIds || [] }, userId: { $ne: null } }).select('userId').lean();
     const users = [...parents.map((p) => p.userId), raw.userId].filter(Boolean);
-    if (users.length) await Notification.create({ schoolId: req.user.schoolId, branchId: person.branchId, title: `${person.name} reached school`, body: `${person.name} entered the school at ${timeText(new Date())} (ID card scanned at the gate).`,
+    if (users.length) await Notification.create({ schoolId: req.user.schoolId, branchId: person.branchId, title: `${person.name} reached school`, body: `${person.name} entered the school at ${timeText(new Date())} (${how === 'Face' ? 'face check-in' : 'ID card scanned'}).`,
       audience: 'TARGETED', recipientUserIds: users, fromDate: new Date(), toDate: new Date(Date.now() + 864e5), source: 'ATTENDANCE', reminderKey: `gate:${person._id}:${today}`, createdBy: req.user._id }).catch(() => {});
   }
-  res.json({ success: true, message: `${person.name} marked present.`, data: { kind, person, status: 'MARKED' } });
+  return 'MARKED';
+}
+/** Gate: one scan marks the student / staff present for today and tells the parents ("reached school at 8:42 am"). */
+export const gateScan = asyncHandler(async (req, res) => {
+  const { kind, person, raw } = await personOf(req, req.body?.code);
+  const status = await markAtGate(req, kind, person, raw, 'Gate QR');
+  res.json({ success: true, message: status === 'ALREADY' ? `${person.name} is already marked present today.` : `${person.name} marked present.`, data: { kind, person, status } });
+});
+/** Gate face check-in: the phone matched a face; mark that student / staff member present for today. */
+export const faceCheckin = asyncHandler(async (req, res) => {
+  const kind = req.body?.kind === 'STAFF' ? 'STAFF' : 'STUDENT', id = req.body?.id;
+  if (!oidOk(id)) throw new HttpError(400, 'Choose a person.');
+  let person, raw;
+  if (kind === 'STUDENT') {
+    raw = await Student.findOne({ _id: id, schoolId: req.user.schoolId, status: 'ACTIVE' }).select('name admissionNo classId branchId photoUrl parentIds userId').lean();
+    if (!raw) throw new HttpError(404, 'Student not found or not active.');
+    const c = await ClassRoom.findById(raw.classId).select('name section').lean();
+    person = { _id: raw._id, name: raw.name, idNo: raw.admissionNo, classId: raw.classId, className: classLabel(c), branchId: raw.branchId, photoUrl: raw.photoUrl || '' };
+  } else {
+    raw = await Teacher.findOne({ _id: id, schoolId: req.user.schoolId, employmentStatus: { $ne: 'RELIEVED' } }).select('name staffId branchId photoUrl').lean();
+    if (!raw) throw new HttpError(404, 'Staff member not found.');
+    person = { _id: raw._id, name: raw.name, idNo: raw.staffId, branchId: raw.branchId, photoUrl: raw.photoUrl || '' };
+  }
+  const status = await markAtGate(req, kind, person, raw, 'Face');
+  res.json({ success: true, message: status === 'ALREADY' ? `${person.name} is already present today.` : `${person.name} marked present.`, data: { kind, person, status } });
 });
 const validDescriptor = (d) => Array.isArray(d) && d.length === 128 && d.every((x) => Number.isFinite(+x) && Math.abs(+x) < 5);
-/** Save the face numbers (made on the phone from the profile photo) for a student or staff member. */
+const round = (d) => d.map((x) => +(+x).toFixed(5));
+/** The saved face samples of a person (old records have one faceDescriptor only). */
+const samplesOf = (p) => (Array.isArray(p.faceDescriptors) && p.faceDescriptors.filter(validDescriptor).length ? p.faceDescriptors.filter(validDescriptor) : validDescriptor(p.faceDescriptor) ? [p.faceDescriptor] : []);
+const faceRow = (p, extra = {}) => { const d = samplesOf(p); return { _id: p._id, name: p.name, hasPhoto: !!p.photoUrl, photoUrl: p.photoUrl || '', descriptors: d, descriptor: d[0] || null, samples: d.length, ...extra }; };
+/** Save the face samples (made on the phone) for a student or staff member: { descriptors: [[128 numbers] × 1–5] } (or the older { descriptor }). */
 export const saveFace = asyncHandler(async (req, res) => {
-  const Model = req.params.kind === 'staff' ? Teacher : Student;
+  const isStaff = req.params.kind === 'staff', Model = isStaff ? Teacher : Student;
   if (!oidOk(req.params.id)) throw new HttpError(404, 'Not found.');
-  if (req.body?.remove) { await Model.updateOne({ _id: req.params.id, schoolId: req.user.schoolId }, { $unset: { faceDescriptor: 1 } }); return res.json({ success: true, message: 'Face removed.' }); }
-  if (!validDescriptor(req.body?.descriptor)) throw new HttpError(400, 'Face data is not valid. Use a clear, front-facing photo.');
-  const r = await Model.updateOne({ _id: req.params.id, schoolId: req.user.schoolId }, { $set: { faceDescriptor: req.body.descriptor.map((x) => +(+x).toFixed(5)) } });
+  if (isStaff && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the school admin can set up staff faces.');
+  if (!isStaff && req.user.role === 'TEACHER') {
+    const ids = await teacherClassIds(req); const s = await Student.findOne({ _id: req.params.id, schoolId: req.user.schoolId }).select('classId').lean();
+    if (ids !== null && s && !ids.map(String).includes(String(s.classId))) throw new HttpError(403, 'This student is not in your classes.');
+  }
+  if (req.body?.remove) { await Model.updateOne({ _id: req.params.id, schoolId: req.user.schoolId }, { $unset: { faceDescriptor: 1, faceDescriptors: 1 } }); return res.json({ success: true, message: 'Face removed.' }); }
+  const list = Array.isArray(req.body?.descriptors) ? req.body.descriptors : req.body?.descriptor ? [req.body.descriptor] : [];
+  if (!list.length || list.length > 5 || !list.every(validDescriptor)) throw new HttpError(400, 'Face data is not valid. Use a clear, front-facing photo.');
+  const samples = list.map(round);
+  const r = await Model.updateOne({ _id: req.params.id, schoolId: req.user.schoolId }, { $set: { faceDescriptors: samples, faceDescriptor: samples[0] } });
   if (!r.matchedCount) throw new HttpError(404, 'Not found.');
-  res.json({ success: true, message: 'Face saved.' });
+  res.json({ success: true, message: `Face saved (${samples.length} sample${samples.length > 1 ? 's' : ''}).`, data: { samples: samples.length } });
 });
-/** Face attendance for a class: students with their face numbers (the matching happens on the phone). */
+/** Face attendance for a class: students with their face samples (the matching happens on the phone). */
 export const classFaces = asyncHandler(async (req, res) => {
   if (!oidOk(req.params.classId)) throw new HttpError(400, 'Choose a class.');
-  const students = await Student.find({ schoolId: req.user.schoolId, classId: req.params.classId, status: 'ACTIVE' }).select('+faceDescriptor name admissionNo photoUrl rollNo').sort({ rollNo: 1, name: 1 }).lean();
-  res.json({ success: true, data: { items: students.map((s) => ({ _id: s._id, name: s.name, idNo: s.admissionNo, rollNo: s.rollNo || '', hasPhoto: !!s.photoUrl, photoUrl: s.photoUrl || '', descriptor: validDescriptor(s.faceDescriptor) ? s.faceDescriptor : null })) } });
+  if (req.user.role === 'TEACHER') { const ids = await teacherClassIds(req); if (ids !== null && !ids.map(String).includes(String(req.params.classId))) throw new HttpError(403, 'This class is not assigned to you.'); }
+  const students = await Student.find({ schoolId: req.user.schoolId, classId: req.params.classId, status: 'ACTIVE' }).select('+faceDescriptor +faceDescriptors name admissionNo photoUrl rollNo').sort({ rollNo: 1, name: 1 }).lean();
+  res.json({ success: true, data: { items: students.map((s) => faceRow(s, { idNo: s.admissionNo, rollNo: s.rollNo || '' })) } });
+});
+/** Staff with their face samples (school admin: staff face setup and staff check-in). */
+export const staffFaces = asyncHandler(async (req, res) => {
+  const staff = await Teacher.find({ schoolId: req.user.schoolId, employmentStatus: { $ne: 'RELIEVED' } }).select('+faceDescriptor +faceDescriptors name staffId photoUrl designation staffCategory').sort({ name: 1 }).lean();
+  res.json({ success: true, data: { items: staff.map((t) => faceRow(t, { idNo: t.staffId, role: t.staffCategory === 'OFFICE_STAFF' ? 'Office staff' : 'Teacher' })) } });
+});
+/** Everyone with a saved face (gate face check-in matches against the whole school). Only people with faces are sent. */
+export const allFaces = asyncHandler(async (req, res) => {
+  const [students, staff] = await Promise.all([
+    Student.find({ schoolId: req.user.schoolId, status: 'ACTIVE' }).select('+faceDescriptor +faceDescriptors name admissionNo classId photoUrl').lean(),
+    Teacher.find({ schoolId: req.user.schoolId, employmentStatus: { $ne: 'RELIEVED' } }).select('+faceDescriptor +faceDescriptors name staffId photoUrl').lean(),
+  ]);
+  const cls = new Map((await ClassRoom.find({ _id: { $in: [...new Set(students.map((s) => String(s.classId)))] } }).select('name section').lean()).map((c) => [String(c._id), classLabel(c)]));
+  const short = (p) => samplesOf(p).map((d) => d.map((x) => +(+x).toFixed(4)));
+  res.json({ success: true, data: { items: [
+    ...students.map((s) => ({ kind: 'STUDENT', _id: s._id, name: s.name, idNo: s.admissionNo, className: cls.get(String(s.classId)) || '', photoUrl: s.photoUrl || '', descriptors: short(s) })),
+    ...staff.map((t) => ({ kind: 'STAFF', _id: t._id, name: t.name, idNo: t.staffId, className: 'Staff', photoUrl: t.photoUrl || '', descriptors: short(t) })),
+  ].filter((p) => p.descriptors.length) } });
 });
 
 // ============================================================ payroll (standard)

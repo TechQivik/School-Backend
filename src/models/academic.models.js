@@ -43,6 +43,7 @@ export const Student = tenantModel('Student', {
   socialCategory: { type: String, enum: ['GENERAL', 'SC', 'ST', 'OBC', 'EWS', ''] }, religion: String, motherTongue: String,
   cwsn: Boolean, disabilityType: String, bpl: Boolean, minority: Boolean, nationality: String, admissionDate: Date, previousSchool: String,
   faceDescriptor: { type: [Number], select: false },   // face attendance: 128 numbers made on the phone from the profile photo (not the photo itself)
+  faceDescriptors: { type: [[Number]], select: false },   // up to 5 face samples (better matching); faceDescriptor = the first one
 }, [[{ schoolId: 1, admissionNo: 1 }, { unique: true }]]);
 
 export const Teacher = tenantModel('Teacher', {
@@ -58,6 +59,7 @@ export const Teacher = tenantModel('Teacher', {
   professionalTax: { type: Number, default: 0 }, tdsMonthly: { type: Number, default: 0 },
   bankName: String, bankAccountNo: String, ifsc: String, pan: String, uan: String, esiNo: String,
   faceDescriptor: { type: [Number], select: false },
+  faceDescriptors: { type: [[Number]], select: false },
   showOnWebsite: { type: Boolean, default: false }, websiteRole: String, websiteOrder: Number,   // school website Faculty section
 }, [[{ schoolId: 1, staffId: 1 }, { unique: true }]]);
 export const TeacherDocument = tenantModel('TeacherDocument', {
