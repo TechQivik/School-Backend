@@ -16,9 +16,9 @@ export async function loadFamily(req) {
   let students = [];
   if (req.user.role === 'PARENT') {
     parent = await Parent.findOne({ schoolId, userId: req.user._id }).lean();
-    if (parent) students = await Student.find({ schoolId, parentIds: parent._id, status: 'ACTIVE' }).select('name admissionNo classId rollNo branchId').lean();
+    if (parent) students = await Student.find({ schoolId, parentIds: parent._id, status: 'ACTIVE' }).select('name admissionNo classId rollNo branchId schoolId').lean();
   } else {
-    students = await Student.find({ schoolId, userId: req.user._id, status: 'ACTIVE' }).select('name admissionNo classId rollNo branchId').lean();
+    students = await Student.find({ schoolId, userId: req.user._id, status: 'ACTIVE' }).select('name admissionNo classId rollNo branchId schoolId').lean();
   }
   const studentIds = students.map((s) => s._id);
   const classIds = [...new Map(students.filter((s) => s.classId).map((s) => [String(s.classId), s.classId])).values()];

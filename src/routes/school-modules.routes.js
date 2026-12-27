@@ -209,7 +209,11 @@ router.get('/teachers/:teacherId/certificates/:certificateId/file', authorize(..
       ? Buffer.from(storedContent)
       : storedContent?.buffer && Number.isInteger(storedContent.position) && typeof storedContent.value === 'function'
         ? Buffer.from(storedContent.value())
-        : null;
+        : storedContent?.type === 'Buffer' && Array.isArray(storedContent.data)   // saved as JSON (old imports)
+          ? Buffer.from(storedContent.data)
+          : typeof storedContent === 'string' && storedContent
+            ? Buffer.from(storedContent.replace(/^data:[^,]*,/, ''), 'base64')   // saved as base64 text
+            : null;
   if (!content) throw new HttpError(500, 'Stored certificate file could not be read.');
   res.setHeader('Content-Type', document.contentType);
   res.setHeader('Content-Length', content.length);
@@ -485,6 +489,18 @@ router.delete('/devices', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, 
   if (token) await DeviceToken.deleteOne({ token, userId: req.user._id });
   res.json({ success: true, data: { removed: !!token } });
 }));
+// sheet 27 Dec mobile #13: the school admin can see whether phone notifications are set up and how many phones receive them
+router.get('/devices/status', authorize(...ADMIN), asyncHandler(async (req, res) => {
+  const [tokens, users] = await Promise.all([
+    DeviceToken.find({ schoolId: req.user.schoolId }).select('userId role lastSeenAt').lean(),
+    User.find({ schoolId: req.user.schoolId, isActive: { $ne: false } }).select('role').lean(),
+  ]);
+  const people = {}; for (const t of tokens) (people[t.role] ||= new Set()).add(String(t.userId));
+  const logins = {}; for (const u of users || []) logins[u.role] = (logins[u.role] || 0) + 1;
+  const roles = ['PARENT', 'STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'DRIVER'].map((role) => ({ role, withPhone: people[role]?.size || 0, logins: logins[role] || 0 }));
+  res.json({ success: true, data: { configured: pushConfigured(), phones: tokens.length, roles,
+    lastSeenAt: tokens.reduce((m, t) => (t.lastSeenAt && (!m || t.lastSeenAt > m) ? t.lastSeenAt : m), null) } });
+}));
 router.post('/devices/test', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
   if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (the Firebase keys are missing in the server settings).');
   const devices = await DeviceToken.countDocuments({ userId: req.user._id });
@@ -530,6 +546,14 @@ async function homeworkBeforeUpdate(req, patch, existing) {
   const merged = { ...existing, ...patch };
   const { assignedTeacherId } = await validateHomeworkTeacher(req, merged, existing.branchId);
   return { ...patch, assignedTeacherId };
+}
+/** Student name, admission no and class on certificates (sheet 27 Dec web #69: the list no longer waits for the whole student list). */
+async function certificateNames(req, items) {
+  const ids = [...new Set(items.map((c) => c.studentId).filter(Boolean).map(String))];
+  const students = ids.length ? await A.Student.find({ schoolId: req.user.schoolId, _id: { $in: ids } }).select('name admissionNo classId').lean() : [];
+  const classes = new Map((await A.ClassRoom.find({ schoolId: req.user.schoolId, _id: { $in: [...new Set(students.map((s) => String(s.classId)).filter(Boolean))] } }).select('name section').lean()).map((c) => [String(c._id), `${c.name}${c.section ? ' - ' + c.section : ''}`]));
+  const byId = new Map(students.map((s) => [String(s._id), s]));
+  return items.map((c) => { const s = byId.get(String(c.studentId)); return { ...c, studentName: s?.name || '', admissionNo: s?.admissionNo || '', classId: c.classId || s?.classId, className: s ? classes.get(String(s.classId)) || '' : '' }; });
 }
 /** Subject and assigned-teacher names on homework, so parents / students see them (they cannot read the Subjects or Staff lists). */
 async function homeworkNames(req, items) {
@@ -610,6 +634,8 @@ async function leaveBeforeCreate(req, data) {
 }
 
 function normalizedLeaveDate(value, label) {
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(typeof value === 'string' ? value.trim() : '');
+  if (ymd) return new Date(Date.UTC(+ymd[1], +ymd[2] - 1, +ymd[3]));
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) throw new HttpError(400, `Choose a valid ${label} date.`);
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
@@ -1299,7 +1325,8 @@ const notificationBeforeUpdate = async (req, patch, existing) => {
 };
 async function notificationReadExtra(req) {
   if (isSchoolAdminRole(req.user)) {
-    const schoolFilter = { source: { $nin: FEE_NOTIFICATION_SOURCES } };
+    // sheet 27 Dec web #59: parents' own notices (fees, homework, bus, results, reached school …) are TARGETED to the family – not shown to the admin
+    const schoolFilter = { $and: [{ source: { $nin: FEE_NOTIFICATION_SOURCES } }, { $or: [{ audience: { $ne: 'TARGETED' } }, { recipientUserIds: req.user._id }] }] };
     return req.query.unread === 'true' ? { $and: [schoolFilter, { readBy: { $ne: req.user._id } }] } : schoolFilter;
   }
   const now = new Date(), d0 = todayStart();
@@ -1316,6 +1343,13 @@ router.patch('/notifications/:id/read', authorize(...ALL), requireModule('NOTIFI
   const item = await O.Notification.findOneAndUpdate(filter, { $addToSet: { readBy: req.user._id } }, { new: true }).select('_id readBy').lean();
   if (!item) throw new HttpError(404, 'Notification not found.');
   res.json({ success: true, data: { item } });
+}));
+// sheet 27 Dec web #62: opening the notifications marks everything this login can see as read (only for this login)
+router.patch('/notifications/read-all', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
+  const extra = await notificationReadExtra(req);
+  const filter = { $and: [await readFilter(req, 'notifications'), { readBy: { $ne: req.user._id } }, ...(extra ? [extra] : [])] };
+  const r = await O.Notification.updateMany(filter, { $addToSet: { readBy: req.user._id } });
+  res.json({ success: true, data: { marked: r.modifiedCount ?? r.nModified ?? 0, count: 0 } });
 }));
 router.get('/notifications/unread-count', authorize(...ALL), requireModule('NOTIFICATIONS'), gate('view', ALL, 'NOTIFICATIONS'), asyncHandler(async (req, res) => {
   const extra = await notificationReadExtra(req);
@@ -1775,7 +1809,7 @@ const defs = [
   ['inventory', O.InventoryItem, 'INVENTORY', f('name', 'category', 'quantity', 'minStock', 'unit'), { searchFields: ['name', 'category'] }],
   ['events', O.Event, 'EVENTS', f('name', 'type', 'date', 'endDate', 'classIds', 'participatingSchool', 'description', 'gallery'), { readRoles: ALL,
     beforeCreate: eventBeforeCreate, beforeUpdate: eventBeforeUpdate }],
-  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { readRoles: ALL, searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate }],
+  ['certificates', O.Certificate, 'CERTIFICATES', f('studentId', 'type', 'serialNo', 'issuedOn', 'remark', 'data'), { readRoles: ALL, searchFields: ['serialNo'], beforeCreate: CE.certificateBeforeCreate, decorateItems: certificateNames }],
   ['portfolio', O.Portfolio, 'PORTFOLIO', f('studentId', 'classId', 'category', 'title', 'description', 'mediaUrls', 'date', 'participatingSchool'), { writeRoles: T, readRoles: ALL, searchFields: ['title'], beforeCreate: portfolioBeforeCreate, beforeUpdate: portfolioBeforeUpdate }],
   ['notifications', O.Notification, 'NOTIFICATIONS', f('title', 'body', 'audience', 'classId', 'fromDate', 'toDate'), { readRoles: ALL, searchFields: ['title'], beforeCreate: notificationBeforeCreate, beforeUpdate: notificationBeforeUpdate, readExtra: notificationReadExtra }],
   ['meetings', O.Meeting, 'MEETINGS', f('title', 'scheduledAt', 'link', 'audience'), { readRoles: ALL, searchFields: ['title'], beforeCreate: meetingBeforeCreate, afterCreate: meetingAfterCreate, beforeUpdate: meetingBeforeUpdate }],

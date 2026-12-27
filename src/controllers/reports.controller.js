@@ -295,7 +295,8 @@ export const schoolDashboard = asyncHandler(async (req, res) => {
     ]);
   }
   // Sheet 24 Dec #58: staff attendance today (and last 7 days) next to the students' figures
-  if (has('STAFF_ATTENDANCE')) {
+  // sheet 27 Dec #58: staff are also marked present by Gate QR / Face check-in, so the Staff tab shows whenever attendance is used
+  if (has('STAFF_ATTENDANCE') || has('STUDENT_ATTENDANCE')) {
     jobs.staffAttendance = Promise.all([
       Attendance.aggregate([{ $match: { ...base, type: 'STAFF', date: { $gte: today, $lt: tomorrow } } }, { $unwind: '$records' }, groupTotals(null)]),
       Teacher.countDocuments({ ...base, employmentStatus: { $ne: 'RELIEVED' } }),
