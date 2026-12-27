@@ -58,6 +58,14 @@ const schoolSchema = new mongoose.Schema({
   leaveSettings: {
     duplicateBlockTypes: { type: [String], enum: ['LEAVE', 'OD', 'PERMISSION'], default: ['LEAVE', 'OD'] },
   },
+  // Online fee payment: the school's own Razorpay account (secrets are stored encrypted, see utils/razorpay.js).
+  onlinePayments: {
+    enabled: { type: Boolean, default: false },
+    keyId: { type: String, trim: true, default: '' },
+    keySecretEnc: { type: String, default: '', select: false },
+    webhookSecretEnc: { type: String, default: '', select: false },
+    updatedAt: Date,
+  },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 export default mongoose.model('School', schoolSchema);

@@ -30,6 +30,7 @@ import * as QB from '../modules/questionbank.controller.js';
 import * as GM from '../games/games.controller.js';
 import * as FB from '../modules/feedback.controller.js';
 import DeviceToken from '../models/DeviceToken.js';
+import * as PAY from '../controllers/payments.controller.js';
 import { pushConfigured, sendToUsers } from '../utils/push.js';
 import * as RCD from '../modules/reportcard.controller.js';
 import * as FV from '../controllers/family-view.controller.js';
@@ -1536,6 +1537,16 @@ router.get('/maintenance/available-staff', authorize(...T), requireModule('MAINT
 router.get('/inventory/low-stock', authorize(...T), requireModule('INVENTORY'), gate('view', T, 'INVENTORY'), C.lowStock);
 router.post('/transport-routes/:id/invoices', authorize(...ADMIN), requireModule('TRANSPORT'), gate('edit', ADMIN, 'TRANSPORT'), C.generateTransportInvoices);
 router.post('/fee-invoices/bulk', authorize(...ADMIN), requireModule('FEES'), gate('create', ADMIN, 'FEES'), C.createBulkInvoices);
+// Online fee payment (Razorpay, money goes to the school's own account) – see controllers/payments.controller.js
+const payers = ['PARENT', 'STUDENT', 'SCHOOL_ADMIN'];
+router.get('/payment-settings', authorize(...ADMIN), PAY.readPaymentSettings);
+router.put('/payment-settings', authorize(...ADMIN), PAY.savePaymentSettings);
+router.get('/online-payments/available', authorize(...ALL), requireModule('FEES'), PAY.paymentAvailability);
+router.get('/online-payments', authorize(...ADMIN), requireModule('FEES'), gate('view', ADMIN, 'FEES'), PAY.listFeePayments);
+router.get('/online-payments/:id', authorize(...payers), requireModule('FEES'), PAY.feePaymentStatus);
+router.post('/fee-invoices/:id/pay-online', authorize(...payers), requireModule('FEES'), gate('view', ALL, 'FEES'), PAY.createFeeOrder);
+router.post('/fee-invoices/:id/pay-online/verify', authorize(...payers), requireModule('FEES'), PAY.verifyFeeOrder);
+router.post('/fee-invoices/:id/pay-link', authorize(...payers), requireModule('FEES'), gate('view', ALL, 'FEES'), PAY.createFeeLink);
 router.post('/fee-invoices/:id/report-payment', authorize('PARENT'), requireModule('FEES'), C.reportInvoicePayment);
 router.patch('/fee-invoices/:id/payments/:paymentId/decision', authorize(...ADMIN), requireModule('FEES'), gate('edit', ADMIN, 'FEES'), C.decideInvoicePayment);
 router.get('/fee-invoices', backfillInvoiceClass);

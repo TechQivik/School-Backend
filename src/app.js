@@ -17,6 +17,7 @@ import { createUpcomingPeriodReminders } from './utils/timetableNotifications.js
 import { createUpcomingExtraSessionReminders } from './utils/extraSessionNotifications.js';
 import { runDueFinanceRecurring } from './controllers/platform-finance.controller.js';
 import schoolModuleRoutes from './routes/school-modules.routes.js';
+import { billingRouter, payRouter } from './routes/payments.routes.js';
 import { notFound, errorHandler } from './middleware/error.middleware.js';
 import connectDB from './config/db.js';
 
@@ -33,8 +34,10 @@ app.use(cors({
   exposedHeaders: ['Content-Disposition'],
 }));
 // 1 MB for normal requests; chapters can carry a scanned PDF for the AI to read (up to ~8 MB).
+const rawWebhook = express.raw({ type: '*/*', limit: '1mb' });   // Razorpay webhooks: the signature covers the exact bytes
 const jsonSmall = express.json({ limit: '1mb' }), jsonLarge = express.json({ limit: '12mb' }), jsonCertificates = express.json({ limit: '6mb' });
 app.use((req, res, next) => {
+  if (req.path.startsWith('/api/v1/pay/webhook/')) return rawWebhook(req, res, next);
   if (req.path.endsWith('/school/question-bank/chapters')) return jsonLarge(req, res, next);
   if (/\/school\/teachers\/(?:with-certificates|[^/]+\/certificates)$/.test(req.path)) return jsonCertificates(req, res, next);
   if (/\/school\/(?:events|portfolio)(?:\/|$)/.test(req.path)) return jsonLarge(req, res, next);
@@ -72,6 +75,8 @@ app.use('/api/v1/modules', moduleRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/branches', branchRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/billing', billingRouter);   // School Admin pays for the plan (Razorpay)
+app.use('/api/v1/pay', payRouter);            // Razorpay return page + webhooks
 app.use('/api/v1/public', publicRoutes);   // online admission form + privacy notice (no login)
 app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterChanges: sends new notices to phones (utils/push.js)
 /** Every minute: class / session reminders and notices whose From date has come. */
