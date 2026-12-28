@@ -18,6 +18,8 @@ import { createUpcomingExtraSessionReminders } from './utils/extraSessionNotific
 import { runDueFinanceRecurring } from './controllers/platform-finance.controller.js';
 import schoolModuleRoutes from './routes/school-modules.routes.js';
 import { billingRouter, payRouter } from './routes/payments.routes.js';
+import logisticsDeviceRouter from './modules/logistics.device.js';
+import { checkLogisticsDue } from './modules/logistics.analytics.js';
 import { notFound, errorHandler } from './middleware/error.middleware.js';
 import connectDB from './config/db.js';
 
@@ -78,14 +80,16 @@ app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/billing', billingRouter);   // School Admin pays for the plan (Razorpay)
 app.use('/api/v1/pay', payRouter);            // Razorpay return page + webhooks
 app.use('/api/v1/public', publicRoutes);   // online admission form + privacy notice (no login)
-app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);   // pushAfterChanges: sends new notices to phones (utils/push.js)
+app.use('/api/v1/school', pushAfterChanges, schoolModuleRoutes);
+app.use('/api/v1/logistics-device', pushAfterChanges, logisticsDeviceRouter);   // GPS trackers / RFID readers (device key, Logistics → Settings)   // pushAfterChanges: sends new notices to phones (utils/push.js)
 /** Every minute: class / session reminders and notices whose From date has come. */
 export async function runDueJobs() {
   const reminders = await createUpcomingPeriodReminders();
   const extraSessionReminders = await createUpcomingExtraSessionReminders();
   const bus = await checkBusTrips().catch((e) => ({ error: e.message }));   // bus trip start-time reminders + auto-end
+  const logistics = await checkLogisticsDue().catch((e) => ({ error: e.message }));   // document expiry + service due (hourly)
   const delivery = await deliverDueNotifications();
-  return { reminders, extraSessionReminders, bus, delivery };
+  return { reminders, extraSessionReminders, bus, logistics, delivery };
 }
 // Called only by the Cloudflare cron. A Node server runs these jobs itself.
 app.post('/api/v1/internal/push-due', async (req, res) => {

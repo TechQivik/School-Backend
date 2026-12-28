@@ -10,6 +10,7 @@ export const MODULES = [
   'MEETINGS', 'REPORTS', 'WEBSITE', 'MULTI_BRANCH',
   'AI_ASSISTANT', 'EXTRA_CURRICULAR', 'FEEDBACK',
   'EXTRA_SESSIONS', 'VISITORS', 'GATE_PASSES', 'MAINTENANCE',
+  'LOGISTICS',   // Transport Logistics add-on (needs TRANSPORT): vehicles, crew, fuel, maintenance, expenses, safety, AI
 ];
 
 // Boards supported platform-wide.

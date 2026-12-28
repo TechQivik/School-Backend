@@ -110,7 +110,9 @@ async function childrenByUser(schoolId, users) {
 export const createSchoolUser = asyncHandler(async (req, res) => {
   const { name, email, password, role, branchId, phone, studentIds, teacherId } = req.body || {};
   // DRIVER: bus driver login for live tracking (mobile app only; sees only his route)
-  if (!['TEACHER', 'PARENT', 'STUDENT', 'DRIVER'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT, STUDENT or DRIVER.');
+  // TRANSPORT_MANAGER (website + app, Transport and Logistics only) and ATTENDANT (bus attendant, app only) need the Transport Logistics module
+  if (!['TEACHER', 'PARENT', 'STUDENT', 'DRIVER', 'TRANSPORT_MANAGER', 'ATTENDANT'].includes(role)) throw new HttpError(400, 'role must be TEACHER, PARENT, STUDENT, DRIVER, TRANSPORT_MANAGER or ATTENDANT.');
+  if (['TRANSPORT_MANAGER', 'ATTENDANT'].includes(role) && !req.tenant?.modules?.has('LOGISTICS')) throw new HttpError(403, 'Transport Manager and Bus attendant logins need the Transport Logistics module. Ask the platform admin to enable it.');
   if (!name || !email || !password || String(password).length < 10) throw new HttpError(400, 'name, email and a 10+ char password are required.');
   if (role === 'STUDENT' && Array.isArray(studentIds) && studentIds.length > 1) throw new HttpError(400, 'A student login can be linked to one student only.');
   const selectedBranchId = branchId || req.user.branchId;

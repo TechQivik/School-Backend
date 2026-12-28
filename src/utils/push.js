@@ -172,6 +172,9 @@ function screenFor(n) {
     case 'TRANSPORT': return '/track-bus';            // parents: bus started / arriving / reached
     case 'TRANSPORT_DRIVER': return '/driver';        // driver: start your trip
     case 'TRANSPORT_ALERT': return '/transport/live'; // admin: trip not started
+    case 'LOGISTICS': case 'LOGISTICS_ALERT': return '/logistics';   // transport manager / admin: SOS, safety, expiry alerts
+    case 'LOGISTICS_PARENT': return '/my-transport';                // parents: request decided, breakdown, bus replaced
+    case 'LOGISTICS_CREW': return '/driver';                        // driver / attendant
     default: return `/m/notifications/${n._id}`;
   }
 }

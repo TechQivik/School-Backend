@@ -1,7 +1,8 @@
 import Module from '../models/Module.js';
 import { MODULES } from '../config/modules.js';
 
-const titleFromKey = (key) => key.toLowerCase().split('_').map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
+const NAMES = { LOGISTICS: 'Transport Logistics' };
+const titleFromKey = (key) => NAMES[key] || key.toLowerCase().split('_').map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
 
 export async function ensureModuleCatalog() {
   const keys = MODULES;

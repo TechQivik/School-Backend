@@ -20,6 +20,7 @@ import {
 import {
   SCHOOL_RADIUS_M, advance, cleanPoints, distanceM, etaTo, etaToPoint, sequenceOf, smoothSpeed, validPoint,
 } from '../utils/busEta.js';
+import { checkTripSafety } from './logistics.common.js';
 
 const PATH_MAX = 3000, PATH_STEP_M = 15, STALE_SEC = 120;
 const DIR_TEXT = { TO_SCHOOL: 'morning pickup trip', FROM_SCHOOL: 'evening drop trip' };
@@ -119,6 +120,8 @@ async function ownTrip(req, id) {
   const trip = await TransportTrip.findOne({ _id: id, schoolId: req.user.schoolId });
   if (!trip) throw new HttpError(404, 'Trip not found.');
   if (req.user.role === 'DRIVER' && String(trip.driverUserId) !== String(req.user._id)) throw new HttpError(403, 'This is not your trip.');
+  // bus attendant (Transport Logistics): only the trips of the route he is assigned to
+  if (req.user.role === 'ATTENDANT' && !(await TransportRoute.exists({ _id: trip.routeId, schoolId: req.user.schoolId, attendantUserId: req.user._id }))) throw new HttpError(403, 'This is not your trip.');
   return trip;
 }
 
@@ -200,6 +203,8 @@ export const addLocations = asyncHandler(async (req, res) => {
   }
   await trip.save();
   if (!reached) await sendReminders(new Date(), trip);
+  // Transport Logistics add-on: over-speed, route deviation, leaving the campus, vehicle's last place
+  if (req.tenant?.modules?.has('LOGISTICS') || req.logisticsDevice) await checkTripSafety(trip, route, points, school).catch((e) => console.error('[logistics] safety check:', e.message));
   res.json({ success: true, data: { accepted: points.length, reachedSchool: reached,
     trip: { ...phaseOut(), nextStop: seq[trip.nextStopIndex]?.name || null, passedStops: trip.passedStops } } });
 });
@@ -207,7 +212,7 @@ export const addLocations = asyncHandler(async (req, res) => {
 /** Driver buttons: REACHED_SCHOOL, VEHICLE_COLLECTED, START_ROUTE, COMPLETE_PICKUP, COMPLETE. */
 export const tripAction = asyncHandler(async (req, res) => {
   const trip = await ownTrip(req, req.params.id);
-  if (req.user.role !== 'DRIVER' && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can change a trip.');
+  if (!['DRIVER', 'TRANSPORT_MANAGER'].includes(req.user.role) && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can change a trip.');
   if (trip.status !== 'ACTIVE') throw new HttpError(409, 'This trip has ended.');
   const route = await TransportRoute.findById(trip.routeId).lean();
   const action = String(req.body?.action || '');
@@ -244,7 +249,7 @@ export const tripAction = asyncHandler(async (req, res) => {
 
 export const endTrip = asyncHandler(async (req, res) => {
   const trip = await ownTrip(req, req.params.id);
-  if (req.user.role !== 'DRIVER' && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can end a trip.');
+  if (!['DRIVER', 'TRANSPORT_MANAGER'].includes(req.user.role) && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can end a trip.');
   if (trip.status === 'ACTIVE') { const route = await TransportRoute.findById(trip.routeId).lean(); await completeTrip(trip, route, req.user.role === 'DRIVER' ? 'DRIVER' : 'ADMIN', req.user); await trip.save(); }
   res.json({ success: true, message: 'Trip ended. Location sharing stopped.', data: { trip: { _id: trip._id, status: trip.status, endedAt: trip.endedAt } } });
 });
@@ -264,7 +269,7 @@ export const tripStudents = asyncHandler(async (req, res) => {
 
 export const markTripStudent = asyncHandler(async (req, res) => {
   const trip = await ownTrip(req, req.params.id);
-  if (req.user.role !== 'DRIVER' && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver can mark students.');
+  if (!['DRIVER', 'ATTENDANT', 'TRANSPORT_MANAGER'].includes(req.user.role) && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver can mark students.');
   if (trip.status !== 'ACTIVE') throw new HttpError(409, 'This trip has ended.');
   const action = String(req.body?.action || '');
   if (!['PICKED_UP', 'DROPPED', 'MISSED', 'UNDO'].includes(action)) throw new HttpError(400, 'Unknown action.');
@@ -282,7 +287,7 @@ export const markTripStudent = asyncHandler(async (req, res) => {
 export const saveStopLocation = asyncHandler(async (req, res) => {
   const { name, lat, lng } = req.body || {};
   if (!validPoint({ lat, lng })) throw new HttpError(400, 'Location is not valid. Wait for GPS and try again.');
-  if (req.user.role !== 'DRIVER' && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can save stop places.');
+  if (!['DRIVER', 'TRANSPORT_MANAGER'].includes(req.user.role) && !isSchoolAdminRole(req.user)) throw new HttpError(403, 'Only the driver or the school admin can save stop places.');
   if (name === '__SCHOOL__') {
     if (req.user.role === 'DRIVER' && !(await TransportRoute.exists({ schoolId: req.user.schoolId, driverUserId: req.user._id }))) throw new HttpError(403, 'No route is assigned to you.');
     await School.updateOne({ _id: req.user.schoolId }, { $set: { location: { lat: +lat, lng: +lng } } });

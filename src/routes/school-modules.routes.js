@@ -43,10 +43,14 @@ import Module from '../models/Module.js';
 import School from '../models/School.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
+import * as LG from '../models/logistics.models.js';
+import logisticsRouter from '../modules/logistics.routes.js';
 
 const router = Router();
 router.use(authenticate, loadTenant);
 const T = ['SCHOOL_ADMIN', 'TEACHER'], ADMIN = ['SCHOOL_ADMIN'], ALL = ['SCHOOL_ADMIN', 'TEACHER', 'PARENT', 'STUDENT'];
+// Transport Logistics add-on: the Transport Manager runs transport (routes, live map, trips); the attendant helps the driver on the bus.
+const LG_LM = ['SCHOOL_ADMIN', 'TRANSPORT_MANAGER'], TM = 'TRANSPORT_MANAGER';
 /** Events: a holiday / event may run several days (endDate), never ending before it starts. */
 function eventDates(data, existing = {}) {
   const from = data.date ?? existing.date, to = data.endDate ?? existing.endDate;
@@ -257,7 +261,8 @@ router.get('/tenant', async (req, res, next) => { try {
 } catch (e) { next(e); } });
 
 // Users & roles
-router.get('/users', authorize(...ADMIN), U.listSchoolUsers);
+// the Transport Manager may list driver / attendant logins only (route and crew dropdowns)
+router.get('/users', (req, res, next) => (req.user.role === 'TRANSPORT_MANAGER' && ['DRIVER', 'ATTENDANT'].includes(req.query.role) && req.tenant.modules.has('LOGISTICS') ? next() : authorize(...ADMIN)(req, res, next)), U.listSchoolUsers);
 router.post('/users', authorize(...ADMIN), U.createSchoolUser);
 router.patch('/users/:id/active', authorize(...ADMIN), U.setUserActive);
 router.patch('/users/:id', authorize(...ADMIN), U.updateSchoolUser);
@@ -478,14 +483,14 @@ router.post('/games/score', authorize(...ALL), GM.saveScore);
 router.get('/games/leaderboard', authorize(...ALL), GM.leaderboard);
 
 // ---- Phone notifications (Firebase): the app registers its token after login and removes it at logout.
-router.post('/devices', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
+router.post('/devices', authorize(...ALL, 'DRIVER', 'ATTENDANT', 'TRANSPORT_MANAGER'), asyncHandler(async (req, res) => {
   const token = String(req.body?.token || '').trim();
   if (!token || token.length > 4096) throw new HttpError(400, 'A valid device token is required.');
   const platform = ['android', 'ios', 'web'].includes(req.body?.platform) ? req.body.platform : 'android';
   await DeviceToken.findOneAndUpdate({ token }, { $set: { userId: req.user._id, schoolId: req.user.schoolId || null, role: req.user.role, platform, lastSeenAt: new Date() } }, { upsert: true, new: true });
   res.json({ success: true, data: { registered: true, pushReady: pushConfigured() } });
 }));
-router.delete('/devices', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
+router.delete('/devices', authorize(...ALL, 'DRIVER', 'ATTENDANT', 'TRANSPORT_MANAGER'), asyncHandler(async (req, res) => {
   const token = String(req.body?.token || req.query?.token || '').trim();
   if (token) await DeviceToken.deleteOne({ token, userId: req.user._id });
   res.json({ success: true, data: { removed: !!token } });
@@ -498,11 +503,11 @@ router.get('/devices/status', authorize(...ADMIN), asyncHandler(async (req, res)
   ]);
   const people = {}; for (const t of tokens) (people[t.role] ||= new Set()).add(String(t.userId));
   const logins = {}; for (const u of users || []) logins[u.role] = (logins[u.role] || 0) + 1;
-  const roles = ['PARENT', 'STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'DRIVER'].map((role) => ({ role, withPhone: people[role]?.size || 0, logins: logins[role] || 0 }));
+  const roles = ['PARENT', 'STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'DRIVER', 'ATTENDANT', 'TRANSPORT_MANAGER'].map((role) => ({ role, withPhone: people[role]?.size || 0, logins: logins[role] || 0 }));
   res.json({ success: true, data: { configured: pushConfigured(), phones: tokens.length, roles,
     lastSeenAt: tokens.reduce((m, t) => (t.lastSeenAt && (!m || t.lastSeenAt > m) ? t.lastSeenAt : m), null) } });
 }));
-router.post('/devices/test', authorize(...ALL, 'DRIVER'), asyncHandler(async (req, res) => {
+router.post('/devices/test', authorize(...ALL, 'DRIVER', 'ATTENDANT', 'TRANSPORT_MANAGER'), asyncHandler(async (req, res) => {
   if (!pushConfigured()) throw new HttpError(503, 'Phone notifications are not set up on the server yet (the Firebase keys are missing in the server settings).');
   const devices = await DeviceToken.countDocuments({ userId: req.user._id });
   if (!devices) throw new HttpError(404, 'This phone is not registered for notifications yet. Allow notifications in the app, then try again.');
@@ -1505,28 +1510,30 @@ async function maintenanceBeforeCreate(req, data) {
 
 // ---- Bus live tracking (driver app, parents, admin live map) — before the generic CRUD routers
 const TR = requireModule('TRANSPORT');
-router.get('/transport/map-config', authorize(...ALL, 'DRIVER'), TR, TRK.mapConfig);
-router.get('/transport/punctuality', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.punctualityReport);
+router.get('/transport/map-config', authorize(...ALL, 'DRIVER', 'ATTENDANT', TM), TR, TRK.mapConfig);
+router.get('/transport/punctuality', authorize(...T, TM), TR, gate('view', [...T, TM], 'TRANSPORT'), TRK.punctualityReport);
 router.get('/transport/driver', authorize('DRIVER'), TR, TRK.driverHome);
 router.post('/transport/trips', authorize('DRIVER'), TR, TRK.startTrip);
 router.post('/transport/trips/:id/locations', authorize('DRIVER'), TR, TRK.addLocations);
-router.post('/transport/trips/:id/end', authorize('DRIVER', ...ADMIN), TR, TRK.endTrip);
-router.post('/transport/routes/:routeId/stop-location', authorize('DRIVER', ...ADMIN), TR, TRK.saveStopLocation);
+router.post('/transport/trips/:id/end', authorize('DRIVER', ...ADMIN, TM), TR, TRK.endTrip);
+router.post('/transport/routes/:routeId/stop-location', authorize('DRIVER', ...ADMIN, TM), TR, TRK.saveStopLocation);
 router.get('/transport/my-bus', authorize('PARENT', 'STUDENT'), TR, gate('view', ALL, 'TRANSPORT'), TRK.myBus);
-router.get('/transport/live', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.liveBuses);
+router.get('/transport/live', authorize(...T, TM), TR, gate('view', [...T, TM], 'TRANSPORT'), TRK.liveBuses);
 // trip workflow + students (driver), parent OK, settings, history, home locations, assignment history
-router.post('/transport/trips/:id/action', authorize('DRIVER', ...ADMIN), TR, TRK.tripAction);
-router.get('/transport/trips/:id/students', authorize('DRIVER', ...T), TR, TRK.tripStudents);
-router.post('/transport/trips/:id/students/:sid', authorize('DRIVER', ...ADMIN), TR, TRK.markTripStudent);
+router.post('/transport/trips/:id/action', authorize('DRIVER', ...ADMIN, TM), TR, TRK.tripAction);
+router.get('/transport/trips/:id/students', authorize('DRIVER', 'ATTENDANT', ...T, TM), TR, TRK.tripStudents);
+router.post('/transport/trips/:id/students/:sid', authorize('DRIVER', 'ATTENDANT', ...ADMIN, TM), TR, TRK.markTripStudent);
 router.post('/transport/ack', authorize('PARENT', 'STUDENT'), TR, TRK.acknowledgeAlert);
-router.get('/transport/settings', authorize(...T), TR, TRK.getSettings);
-router.put('/transport/settings', authorize(...ADMIN), TR, TRK.saveSettings);
-router.get('/transport/history', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.history);
+router.get('/transport/settings', authorize(...T, TM), TR, TRK.getSettings);
+router.put('/transport/settings', authorize(...ADMIN, TM), TR, TRK.saveSettings);
+router.get('/transport/history', authorize(...T, TM), TR, gate('view', [...T, TM], 'TRANSPORT'), TRK.history);
 router.get('/transport/my-locations', authorize('PARENT', 'STUDENT'), TR, TRK.myLocations);
 router.put('/transport/my-locations/:studentId', authorize('PARENT'), TR, TRK.saveMyLocation);
-router.get('/transport/student-locations', authorize(...T), TR, gate('view', T, 'TRANSPORT'), TRK.studentLocations);
-router.put('/transport/student-locations/:studentId', authorize(...ADMIN), TR, TRK.saveStudentLocation);
-router.get('/transport/students/:studentId/history', authorize(...T), TR, TRK.assignmentHistory);
+router.get('/transport/student-locations', authorize(...T, TM), TR, gate('view', [...T, TM], 'TRANSPORT'), TRK.studentLocations);
+router.put('/transport/student-locations/:studentId', authorize(...ADMIN, TM), TR, TRK.saveStudentLocation);
+router.get('/transport/students/:studentId/history', authorize(...T, TM), TR, TRK.assignmentHistory);
+// Transport Logistics add-on (module LOGISTICS, switched on per school by the Super Admin): modules/logistics.routes.js
+router.use('/logistics', logisticsRouter);
 
 // ---- Groups, low stock, transport invoices and certificate files (must come before the generic CRUD routers)
 router.get('/groups', authorize(...T), requireModule('STUDENTS'), gate('view', T, 'STUDENTS'), G.listGroups);
@@ -1583,11 +1590,27 @@ async function checkTracking(req, data, stops) {
     if (!data.driverUserId) data.driverUserId = null;
     else if (!mongoose.isValidObjectId(data.driverUserId) || !(await User.exists({ _id: data.driverUserId, schoolId: req.user.schoolId, role: 'DRIVER' }))) throw new HttpError(400, 'Choose a driver login (User accounts → role Driver).');
   }
+  // Transport Logistics add-on: vehicle, attendant login and shift of the route
+  if ('vehicleId' in data) {
+    if (!data.vehicleId) data.vehicleId = null;
+    else {
+      const v = mongoose.isValidObjectId(data.vehicleId) ? await LG.Vehicle.findOne({ _id: data.vehicleId, schoolId: req.user.schoolId }).select('regNo status').lean() : null;
+      if (!v) throw new HttpError(400, 'Choose a vehicle from Logistics → Vehicles.');
+      if (v.status === 'INACTIVE') throw new HttpError(400, `Vehicle ${v.regNo} is inactive.`);
+      data.vehicleNo = v.regNo;
+    }
+  }
+  if ('attendantUserId' in data) {
+    if (!data.attendantUserId) data.attendantUserId = null;
+    else if (!mongoose.isValidObjectId(data.attendantUserId) || !(await User.exists({ _id: data.attendantUserId, schoolId: req.user.schoolId, role: 'ATTENDANT' }))) throw new HttpError(400, 'Choose an attendant login (User accounts → role Bus attendant).');
+  }
+  if ('shift' in data && !['MORNING', 'EVENING', 'BOTH'].includes(data.shift)) data.shift = 'BOTH';
   if ('stopPoints' in data) {
     const names = new Set((stops || []).map((x) => String(x).trim().toLowerCase()));
     data.stopPoints = (Array.isArray(data.stopPoints) ? data.stopPoints : [])
       .filter((p) => p && names.has(String(p.name || '').trim().toLowerCase()) && Number.isFinite(+p.lat) && Number.isFinite(+p.lng) && Math.abs(+p.lat) <= 90 && Math.abs(+p.lng) <= 180)
-      .map((p) => ({ name: String(p.name).trim(), lat: +p.lat, lng: +p.lng }));
+      .map((p) => ({ name: String(p.name).trim(), lat: +p.lat, lng: +p.lng,
+        ...(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(p.pickupTime || '')) ? { pickupTime: p.pickupTime } : {}), ...(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(p.dropTime || '')) ? { dropTime: p.dropTime } : {}) }));
   }
 }
 const transportBeforeCreate = async (req, data) => {
@@ -1811,7 +1834,7 @@ const defs = [
     },
   }],
   ['timetable', O.Period, 'TIMETABLE', f('classId', 'day', 'period', 'startTime', 'endTime', 'subjectId', 'teacherId'), { readRoles: ALL, searchFields: ['startTime'], beforeCreate: periodBeforeCreate }],
-  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays', 'routeNumber', 'startPoint', 'endPoint', 'distanceKm', 'durationMin', 'status', 'startWorkflow'), { readRoles: ALL, beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
+  ['transport-routes', O.TransportRoute, 'TRANSPORT', f('name', 'vehicleNo', 'driverName', 'driverPhone', 'stops', 'billingType', 'monthlyFee', 'termFee', 'driverUserId', 'stopPoints', 'schoolLocation', 'morningStart', 'eveningStart', 'runDays', 'routeNumber', 'startPoint', 'endPoint', 'distanceKm', 'durationMin', 'status', 'startWorkflow', 'vehicleId', 'attendantUserId', 'shift', 'academicYearId'), { readRoles: [...ALL, 'TRANSPORT_MANAGER'], writeRoles: LG_LM, deleteRoles: ['SCHOOL_ADMIN'], beforeCreate: transportBeforeCreate, beforeUpdate: transportBeforeUpdate, decorateItems: addTransportFeeSummaries }],
   ['payroll', O.Payroll, 'PAYROLL', f('basic', 'hra', 'da', 'otherAllowances', 'allowances', 'deductions', 'lopDays', 'pt', 'tds', 'status'), { readRoles: T, searchFields: ['month', 'teacherName', 'staffId'], readExtra: async (req) => {
     if (isSchoolAdminRole(req.user)) return null;
     const teacher = await A.Teacher.findOne({ schoolId: req.user.schoolId, userId: req.user._id }).select('_id').lean();

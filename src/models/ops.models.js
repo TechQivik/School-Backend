@@ -60,7 +60,7 @@ export const TransportRoute = tenantModel('TransportRoute', {
   billingType: { type: String, enum: ['MONTHLY', 'TERM'], default: 'MONTHLY' }, monthlyFee: Number, termFee: Number,
   // Live tracking: the driver's login, and the map place of each stop (stops = names in pick-up order)
   driverUserId: oid('User'),
-  stopPoints: [{ name: String, lat: Number, lng: Number, _id: false }],
+  stopPoints: [{ name: String, lat: Number, lng: Number, pickupTime: String, dropTime: String, _id: false }],
   // Trip start times ('HH:MM', India time). The server reminds the driver (5 and 10 min late) and alerts the admin (10 min late).
   morningStart: String, eveningStart: String,
   routeNumber: String, startPoint: String, endPoint: String, distanceKm: Number, durationMin: Number,
@@ -68,6 +68,9 @@ export const TransportRoute = tenantModel('TransportRoute', {
   // How the morning trip begins: A = driver starts at school, B = from home / parking, C = driver first comes to school to collect the vehicle
   startWorkflow: { type: String, enum: ['FROM_SCHOOL', 'FROM_CURRENT', 'COLLECT_AT_SCHOOL'], default: 'FROM_SCHOOL' },
   runDays: { type: String, enum: ['MON_SAT', 'MON_FRI', 'EVERY_DAY'], default: 'MON_SAT' },
+  // Transport Logistics add-on: the vehicle (Logistics → Vehicles), the attendant's login, shift and academic year
+  vehicleId: oid('Vehicle'), attendantUserId: oid('User'),
+  shift: { type: String, enum: ['MORNING', 'EVENING', 'BOTH'], default: 'BOTH' }, academicYearId: oid('AcademicYear'),
 });
 // One bus trip (morning to school / evening from school). The driver's phone sends GPS points; parents see the last one.
 export const TransportTrip = tenantModel('TransportTrip', {
